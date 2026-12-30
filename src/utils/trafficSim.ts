@@ -82,6 +82,7 @@ function nodeKey(p: SimPoint): string {
 
 export class StationTrafficSim {
   public edges: WalkEdge[] = [];
+  private exteriorEdgeCount = 0;
   private adj = new Map<string, number[]>();
   public pedestrians: PedestrianAgent[] = [];
   public trams: TramAgent[] = [];
@@ -294,99 +295,157 @@ export class StationTrafficSim {
       }
     }
 
-    // 5. Selected building interior walkways, sub-floors (2 x 2.25 m), and vertical lift core
-    if (selectedLocationId) {
-      const sel = ringLocs.find(
-        (l) =>
-          l.id === selectedLocationId &&
-          l.layer !== 'artery' &&
-          l.layer !== 'marker' &&
-          l.type !== 'marker'
+    this.exteriorEdgeCount = this.edges.length;
+    this.addSelectedBuildingEdges(locations, connections, selectedLocationId);
+  }
+
+  private addSelectedBuildingEdges(
+    locations: StationLocation[],
+    connections: WalkingConnection[],
+    selectedLocationId: string | null
+  ) {
+    if (!selectedLocationId) return;
+    const sel = locations.find(
+      (l) =>
+        l.id === selectedLocationId &&
+        l.zone === 'ring' &&
+        l.layer !== 'artery' &&
+        l.layer !== 'marker' &&
+        l.type !== 'marker'
+    );
+    if (!sel) return;
+    const secs = expandSectors(sel.sectorStart, sel.sectorEnd);
+    const lanes = expandLanes(sel.laneStart, sel.laneEnd);
+    const decks = expandDecks(sel.deckStart, sel.deckEnd);
+    if (secs.length === 0 || lanes.length === 0 || decks.length === 0) return;
+
+    const lStart = laneIndex(lanes[0]);
+    const lEnd = laneIndex(lanes[lanes.length - 1]);
+    const midSec = secs[Math.floor(secs.length / 2)];
+    const midLane = (lStart + lEnd) / 2;
+    const dualSub =
+      sel.type === 'building' ||
+      sel.type === 'residential' ||
+      sel.type === 'hospitality' ||
+      sel.type === 'commercial' ||
+      sel.type === 'security' ||
+      sel.type === 'education';
+
+    // Internal lift core spanning all decks & sub-floors
+    if (decks.length >= 2 || dualSub) {
+      const dLo = Math.min(...decks) as Deck;
+      const dHi = Math.max(...decks) as Deck;
+      this.addEdge(
+        { sector: midSec, lane: midLane, deck: dLo, deckFrac: 0.22 },
+        { sector: midSec, lane: midLane, deck: dHi, deckFrac: 0.72 },
+        2.5,
+        true,
+        true
       );
-      if (sel) {
-        const secs = expandSectors(sel.sectorStart, sel.sectorEnd);
-        const lanes = expandLanes(sel.laneStart, sel.laneEnd);
-        const decks = expandDecks(sel.deckStart, sel.deckEnd);
-        if (secs.length > 0 && lanes.length > 0 && decks.length > 0) {
-          const lStart = laneIndex(lanes[0]);
-          const lEnd = laneIndex(lanes[lanes.length - 1]);
-          const midSec = secs[Math.floor(secs.length / 2)];
-          const midLane = (lStart + lEnd) / 2;
-          const dualSub =
-            sel.type === 'building' ||
-            sel.type === 'residential' ||
-            sel.type === 'hospitality' ||
-            sel.type === 'commercial' ||
-            sel.type === 'security' ||
-            sel.type === 'education';
+    }
 
-          // Internal lift core spanning all decks & sub-floors
-          if (decks.length >= 2 || dualSub) {
-            const dLo = Math.min(...decks) as Deck;
-            const dHi = Math.max(...decks) as Deck;
+    // Internal hallway spines (and cross-alleys for commercial bazaars)
+    const subFracs = dualSub ? [0.16, 0.66] : [0.18];
+    for (const d of decks) {
+      for (const frac of subFracs) {
+        if (secs.length > 1) {
+          this.addEdge(
+            { sector: secs[0], lane: midLane, deck: d, deckFrac: frac },
+            { sector: secs[secs.length - 1], lane: midLane, deck: d, deckFrac: frac },
+            sel.type === 'commercial' ? 3.2 : 2.0,
+            false,
+            true
+          );
+        }
+        if (sel.type === 'commercial' && lEnd > lStart) {
+          for (const s of secs) {
             this.addEdge(
-              { sector: midSec, lane: midLane, deck: dLo, deckFrac: 0.22 },
-              { sector: midSec, lane: midLane, deck: dHi, deckFrac: 0.72 },
-              2.5,
-              true,
-              true
-            );
-          }
-
-          // Internal hallway spines (and cross-alleys for commercial bazaars)
-          const subFracs = dualSub ? [0.16, 0.66] : [0.18];
-          for (const d of decks) {
-            for (const frac of subFracs) {
-              if (secs.length > 1) {
-                this.addEdge(
-                  { sector: secs[0], lane: midLane, deck: d, deckFrac: frac },
-                  { sector: secs[secs.length - 1], lane: midLane, deck: d, deckFrac: frac },
-                  sel.type === 'commercial' ? 3.2 : 2.0,
-                  false,
-                  true
-                );
-              }
-              if (sel.type === 'commercial' && lEnd > lStart) {
-                for (const s of secs) {
-                  this.addEdge(
-                    { sector: s, lane: lStart, deck: d, deckFrac: frac },
-                    { sector: s, lane: lEnd, deck: d, deckFrac: frac },
-                    2.2,
-                    false,
-                    true
-                  );
-                }
-              }
-            }
-          }
-
-          // Connect interior core to every exterior doorway / alley touching the selected building
-          for (const c of connections) {
-            if (c.fromId !== sel.id && c.toId !== sel.id) continue;
-            if (!decks.includes(c.deck)) continue;
-            const isFrom = c.fromId === sel.id;
-            const entryPt = isFrom ? c.path[0] : c.path[c.path.length - 1];
-            const extPt = isFrom ? c.path[1] : c.path[c.path.length - 2];
-            if (!entryPt) continue;
-
-            this.addEdge(
-              { sector: midSec, lane: midLane, deck: c.deck, deckFrac: 0.18 },
-              { sector: entryPt.sector, lane: entryPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
-              2.4,
+              { sector: s, lane: lStart, deck: d, deckFrac: frac },
+              { sector: s, lane: lEnd, deck: d, deckFrac: frac },
+              2.2,
               false,
               true
             );
-            if (extPt && c.kind === 'direct') {
-              this.addEdge(
-                { sector: entryPt.sector, lane: entryPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
-                { sector: extPt.sector, lane: extPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
-                2.2,
-                false,
-                true
-              );
-            }
           }
         }
+      }
+    }
+
+    // Connect interior core to every exterior doorway / alley touching the selected building
+    for (const c of connections) {
+      if (c.fromId !== sel.id && c.toId !== sel.id) continue;
+      if (!decks.includes(c.deck)) continue;
+      const isFrom = c.fromId === sel.id;
+      const entryPt = isFrom ? c.path[0] : c.path[c.path.length - 1];
+      const extPt = isFrom ? c.path[1] : c.path[c.path.length - 2];
+      if (!entryPt) continue;
+
+      this.addEdge(
+        { sector: midSec, lane: midLane, deck: c.deck, deckFrac: 0.18 },
+        { sector: entryPt.sector, lane: entryPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
+        2.4,
+        false,
+        true
+      );
+      if (extPt && c.kind === 'direct') {
+        this.addEdge(
+          { sector: entryPt.sector, lane: entryPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
+          { sector: extPt.sector, lane: extPt.laneIdx, deck: c.deck, deckFrac: 0.18 },
+          2.2,
+          false,
+          true
+        );
+      }
+    }
+  }
+
+  private rebuildAdjacency() {
+    this.adj.clear();
+    for (let idx = 0; idx < this.edges.length; idx++) {
+      const edge = this.edges[idx];
+      const kA = nodeKey(edge.from);
+      const kB = nodeKey(edge.to);
+      const listA = this.adj.get(kA);
+      if (listA) listA.push(idx);
+      else this.adj.set(kA, [idx]);
+      const listB = this.adj.get(kB);
+      if (listB) listB.push(idx);
+      else this.adj.set(kB, [idx]);
+    }
+  }
+
+  /**
+   * Swaps only the selected building's interior walking graph & interior agents
+   * while keeping all trams, spoke elevators, and exterior pedestrians seamlessly in motion.
+   */
+  public updateSelectedLocation(
+    locations: StationLocation[],
+    connections: WalkingConnection[],
+    selectedLocationId: string | null
+  ) {
+    this.edges.length = this.exteriorEdgeCount;
+    this.rebuildAdjacency();
+    this.addSelectedBuildingEdges(locations, connections, selectedLocationId);
+
+    if (this.edges.length === 0) return;
+
+    const interiorCount = this.edges.length - this.exteriorEdgeCount;
+    const interiorQuota =
+      interiorCount > 0 ? Math.min(28, Math.floor(this.pedestrians.length * 0.14)) : 0;
+
+    // Reassign only the interior quota slots + any agent stranded on a removed interior edge
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const ped = this.pedestrians[i];
+      if (i < interiorQuota) {
+        ped.isInterior = true;
+        ped.edgeIdx = this.exteriorEdgeCount + Math.floor(Math.random() * interiorCount);
+        ped.t = Math.random();
+        ped.dwell = 0;
+      } else if (ped.isInterior || ped.edgeIdx >= this.exteriorEdgeCount) {
+        ped.isInterior = false;
+        ped.edgeIdx = Math.floor(Math.random() * Math.max(1, this.exteriorEdgeCount));
+        ped.t = Math.random();
+        ped.dwell = 0;
       }
     }
   }

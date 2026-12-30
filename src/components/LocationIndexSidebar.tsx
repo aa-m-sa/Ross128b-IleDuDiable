@@ -12,7 +12,7 @@ interface LocationIndexSidebarProps {
   onPinSector: (sector: number) => void;
 }
 
-export const LocationIndexSidebar: React.FC<LocationIndexSidebarProps> = ({
+const LocationIndexSidebarInner: React.FC<LocationIndexSidebarProps> = ({
   locations,
   activeDeck,
   selectedLocationId,
@@ -114,3 +114,5 @@ export const LocationIndexSidebar: React.FC<LocationIndexSidebarProps> = ({
     </aside>
   );
 };
+
+export const LocationIndexSidebar = React.memo(LocationIndexSidebarInner);

@@ -51,7 +51,7 @@ const STEP_VX = 14; // rightward depth shift per lane (A -> F)
 const STEP_VY = 11.5; // downward depth shift per lane (A -> F)
 const BLOCK_H = 11; // extruded prism height on the active deck
 
-export const UnrolledIso3DView: React.FC<UnrolledIso3DViewProps> = ({
+const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
   locations,
   activeDeck,
   labelMode,
@@ -576,7 +576,6 @@ export const UnrolledIso3DView: React.FC<UnrolledIso3DViewProps> = ({
                       const uL = Math.max(0, idx - 0.28);
                       const uR = Math.min(numSectors, idx + 0.28);
                       const tb0 = project(uL, vTop, deckIdx, 0);
-                      const tb1 = project(uR, vTop, deckIdx, 0);
                       const tb2 = project(uR, vBot, deckIdx, 0);
                       const tb3 = project(uL, vBot, deckIdx, 0);
                       const tt0 = project(uL, vTop, deckIdx, 9);
@@ -1029,3 +1028,5 @@ export const UnrolledIso3DView: React.FC<UnrolledIso3DViewProps> = ({
     </div>
   );
 };
+
+export const UnrolledIso3DView = React.memo(UnrolledIso3DViewInner);

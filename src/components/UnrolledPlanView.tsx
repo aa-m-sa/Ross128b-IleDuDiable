@@ -154,7 +154,7 @@ interface DragState {
   hitLocationId: string | null;
 }
 
-export const UnrolledPlanView: React.FC<UnrolledPlanViewProps> = ({
+const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   locations,
   activeDeck,
   layoutMode,
@@ -1496,3 +1496,5 @@ export const UnrolledPlanView: React.FC<UnrolledPlanViewProps> = ({
     </div>
   );
 };
+
+export const UnrolledPlanView = React.memo(UnrolledPlanViewInner);

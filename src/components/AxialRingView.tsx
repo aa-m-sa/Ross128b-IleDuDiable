@@ -95,7 +95,7 @@ function layoutSideColumn(
   }));
 }
 
-export const AxialRingView: React.FC<AxialRingViewProps> = ({
+const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
   locations,
   labelMode,
   trafficSim,
@@ -563,3 +563,5 @@ export const AxialRingView: React.FC<AxialRingViewProps> = ({
     </div>
   );
 };
+
+export const AxialRingView = React.memo(AxialRingViewInner);

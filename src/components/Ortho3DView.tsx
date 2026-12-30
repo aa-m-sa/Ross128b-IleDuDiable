@@ -36,7 +36,6 @@ interface Ortho3DViewProps {
   showConnections: boolean;
   connections: WalkingConnection[];
   trafficSim: SharedTrafficSim;
-  activeSector: number;
   pinnedSector: number;
   selectedLocationId: string | null;
   theme: 'blueprint' | 'dark';
@@ -215,7 +214,7 @@ function createRingBlockGeometry(
   return extrude;
 }
 
-export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
+const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   locations,
   activeDeck,
   labelMode,
@@ -224,7 +223,6 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
   showConnections,
   connections,
   trafficSim,
-  activeSector,
   pinnedSector,
   selectedLocationId,
   theme,
@@ -263,6 +261,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
   const controlsRef = useRef<TrackballControls | null>(null);
   const contentGroupRef = useRef<THREE.Group | null>(null);
   const clickableMeshesRef = useRef<THREE.Object3D[]>([]);
+  const glowTexRef = useRef<THREE.CanvasTexture | null>(null);
   const labelAnchorsRef = useRef<LabelAnchor3D[]>([]);
   const rimMarkersRef = useRef<RimMarker3D[]>([]);
   const labelModeRef = useRef<LabelMode>(labelMode);
@@ -714,6 +713,8 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.dispose();
+      glowTexRef.current?.dispose();
+      glowTexRef.current = null;
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -790,7 +791,14 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
     const hullColor = isDark ? 0x1e293b : 0xe2e8f0;
     const highlightColor = isDark ? 0x38bdf8 : 0x0284c7;
 
-    // Dispose previous children cleanly
+    // Dispose previous children cleanly (deduplicated so pooled materials dispose once)
+    const disposedMats = new Set<THREE.Material>();
+    const disposeMat = (m: THREE.Material) => {
+      if (!disposedMats.has(m)) {
+        disposedMats.add(m);
+        m.dispose();
+      }
+    };
     while (group.children.length > 0) {
       const child = group.children[0];
       group.remove(child);
@@ -798,20 +806,66 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
         if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) {
-            obj.material.forEach((m) => m.dispose());
+            obj.material.forEach(disposeMat);
           } else {
-            obj.material.dispose();
+            disposeMat(obj.material);
           }
         } else if (obj instanceof THREE.Sprite) {
-          obj.material.map?.dispose();
-          obj.material.dispose();
+          disposeMat(obj.material);
         }
       });
     }
     clickableMeshesRef.current = [];
-    const glowTex = createGlowTexture();
+    if (!glowTexRef.current) {
+      glowTexRef.current = createGlowTexture();
+    }
+    const glowTex = glowTexRef.current;
     const nextAnchors: LabelAnchor3D[] = [];
     const nextRimMarkers: RimMarker3D[] = [];
+
+    // Pool MeshStandardMaterials by (type, selection, activeDeck, atrium, artery) to avoid 100+ duplicate shaders
+    const blockMatPool = new Map<string, THREE.MeshStandardMaterial>();
+    const getBlockMat = (
+      color3d: number,
+      isSel: boolean,
+      isOnActiveDeck: boolean,
+      isAtrium: boolean,
+      isArtery: boolean,
+      cutaway = false
+    ): THREE.MeshStandardMaterial => {
+      const key = `${color3d}:${isSel ? 1 : 0}:${isOnActiveDeck ? 1 : 0}:${isAtrium ? 1 : 0}:${isArtery ? 1 : 0}:${cutaway ? 1 : 0}`;
+      const existing = blockMatPool.get(key);
+      if (existing) return existing;
+      const mat = new THREE.MeshStandardMaterial({
+        color:
+          isSel && isOnActiveDeck
+            ? new THREE.Color(color3d).lerp(new THREE.Color(0xffffff), 0.25)
+            : color3d,
+        transparent: true,
+        opacity: !isOnActiveDeck
+          ? 0.06
+          : isSel
+            ? 0.62
+            : isAtrium
+              ? cutaway
+                ? 0.24
+                : 0.26
+              : isArtery
+                ? 0.48
+                : cutaway
+                  ? 0.38
+                  : 0.4,
+        depthWrite: false,
+        side: isArtery ? THREE.DoubleSide : THREE.FrontSide,
+        emissive: isSel && isOnActiveDeck ? new THREE.Color(color3d) : new THREE.Color(0x000000),
+        emissiveIntensity: isSel && isOnActiveDeck ? 0.28 : 0,
+        roughness: isSel ? 0.35 : cutaway ? 0.55 : 0.6,
+        metalness: 0.05,
+      });
+      blockMatPool.set(key, mat);
+      return mat;
+    };
+    const tunnelCasingMat = new THREE.LineBasicMaterial({ color: isDark ? 0xe2e8f0 : 0x0f172a });
 
     // Bind to shared traffic simulation instance (pedestrians, trams, spoke elevators)
     const sim = trafficSim.simRef.current;
@@ -1086,10 +1140,10 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
         });
       }
 
-      // Active sector highlight cage
+      // Pinned sector highlight cage (never rebuilds on mouse hover)
       {
-        const a0 = Math.PI / 2 - activeSector * sectorRad;
-        const a1 = Math.PI / 2 - (activeSector - 1) * sectorRad;
+        const a0 = Math.PI / 2 - pinnedSector * sectorRad;
+        const a1 = Math.PI / 2 - (pinnedSector - 1) * sectorRad;
         const rOuter = RING_R_OUTER + 0.15;
         const rInner = RING_R_OUTER - 4 * DECK_THICK - 3 * explodeStep - 0.15;
         const geo = createRingBlockGeometry(
@@ -1271,25 +1325,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
 
-        const mat = new THREE.MeshStandardMaterial({
-          color: isSel && isOnActiveDeck ? new THREE.Color(style.color3d).lerp(new THREE.Color(0xffffff), 0.25) : style.color3d,
-          transparent: true,
-          opacity: !isOnActiveDeck
-            ? 0.06
-            : isSel
-              ? 0.62
-              : isAtrium
-                ? 0.26
-                : isArtery
-                  ? 0.48
-                  : 0.4,
-          depthWrite: false,
-          side: isArtery ? THREE.DoubleSide : THREE.FrontSide,
-          emissive: isSel && isOnActiveDeck ? new THREE.Color(style.color3d) : new THREE.Color(0x000000),
-          emissiveIntensity: isSel && isOnActiveDeck ? 0.28 : 0,
-          roughness: isSel ? 0.35 : 0.6,
-          metalness: 0.05,
-        });
+        const mat = getBlockMat(style.color3d, isSel, isOnActiveDeck, isAtrium, isArtery, false);
 
         // Split by deck when Explode Decks > 0
         const deckGroups: Array<[Deck, Deck]> =
@@ -1384,7 +1420,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
                     );
                     const casing = new THREE.LineSegments(
                       new THREE.EdgesGeometry(casingGeo, 20),
-                      new THREE.LineBasicMaterial({ color: isDark ? 0xe2e8f0 : 0x0f172a })
+                      tunnelCasingMat
                     );
                     casing.position.copy(blockPos);
                     casing.renderOrder = 4;
@@ -1414,7 +1450,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
                     );
                     const casing = new THREE.LineSegments(
                       new THREE.EdgesGeometry(casingGeo, 20),
-                      new THREE.LineBasicMaterial({ color: isDark ? 0xe2e8f0 : 0x0f172a })
+                      tunnelCasingMat
                     );
                     casing.position.copy(blockPos);
                     casing.renderOrder = 4;
@@ -2312,10 +2348,10 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
       // Keep the unrolled sector cutaway slab horizontal
       group.rotation.set(0, 0, 0);
 
-      // SECTOR CUTAWAY / SLAB VIEW: 13 sectors centered on activeSector (-6..+6)
+      // SECTOR CUTAWAY / SLAB VIEW: 13 sectors centered on pinnedSector (-6..+6)
       const windowSectors: number[] = [];
       for (let offset = -6; offset <= 6; offset++) {
-        const s = ((activeSector - 1 + offset + SECTORS_COUNT) % SECTORS_COUNT) + 1;
+        const s = ((pinnedSector - 1 + offset + SECTORS_COUNT) % SECTORS_COUNT) + 1;
         windowSectors.push(s);
       }
       windowSectorsRef.current = windowSectors;
@@ -2406,25 +2442,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
 
-        const mat = new THREE.MeshStandardMaterial({
-          color: isSel && isOnActiveDeck ? new THREE.Color(style.color3d).lerp(new THREE.Color(0xffffff), 0.25) : style.color3d,
-          transparent: true,
-          opacity: !isOnActiveDeck
-            ? 0.06
-            : isSel
-              ? 0.62
-              : isAtrium
-                ? 0.24
-                : isArtery
-                  ? 0.48
-                  : 0.38,
-          depthWrite: false,
-          side: isArtery ? THREE.DoubleSide : THREE.FrontSide,
-          emissive: isSel && isOnActiveDeck ? new THREE.Color(style.color3d) : new THREE.Color(0x000000),
-          emissiveIntensity: isSel && isOnActiveDeck ? 0.28 : 0,
-          roughness: isSel ? 0.35 : 0.55,
-          metalness: 0.05,
-        });
+        const mat = getBlockMat(style.color3d, isSel, isOnActiveDeck, isAtrium, isArtery, true);
 
         const deckGroups: Array<[Deck, Deck]> =
           explodeDecks > 0.02
@@ -2480,7 +2498,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
                   );
                   const casing = new THREE.LineSegments(
                     new THREE.EdgesGeometry(casingGeo),
-                    new THREE.LineBasicMaterial({ color: isDark ? 0xe2e8f0 : 0x0f172a })
+                    tunnelCasingMat
                   );
                   casing.position.set(xCenter, yBot + Math.max(0.4, tunnelH) / 2, zCenter);
                   casing.renderOrder = 4;
@@ -3243,7 +3261,6 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
   }, [
     locations,
     activeDeck,
-    activeSector,
     pinnedSector,
     selectedLocationId,
     mode,
@@ -3274,7 +3291,7 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
             className={mode === 'cutaway' ? 'active' : ''}
             onClick={() => setMode('cutaway')}
           >
-            Sector S{String(activeSector).padStart(2, '0')} Cutaway
+            Sector S{String(pinnedSector).padStart(2, '0')} Cutaway
           </button>
         </div>
 
@@ -3534,3 +3551,5 @@ export const Ortho3DView: React.FC<Ortho3DViewProps> = ({
     </div>
   );
 };
+
+export const Ortho3DView = React.memo(Ortho3DViewInner);

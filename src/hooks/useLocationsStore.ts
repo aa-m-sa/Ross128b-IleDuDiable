@@ -1,36 +1,105 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { StationLocation } from '../types/station';
 import { FALLBACK_CSV, parseLocationsCsv, serializeLocationsCsv, slugify } from '../utils/csv';
 
-export type SyncStatus = 'loading' | 'synced' | 'saving' | 'external-update' | 'static-mode' | 'error';
+export type SyncStatus =
+  | 'loading'
+  | 'synced'
+  | 'saving'
+  | 'external-update'
+  | 'static-mode'
+  | 'error';
 
 const MAX_HISTORY = 50;
 
+interface HistoryState {
+  locations: StationLocation[];
+  past: StationLocation[][];
+  future: StationLocation[][];
+  /** Incremented only on user-initiated mutations (never on initial load or external disk reload) */
+  mutationSeq: number;
+}
+
+type HistoryAction =
+  | { type: 'LOAD_EXTERNAL'; locations: StationLocation[] }
+  | { type: 'COMMIT'; updater: (prev: StationLocation[]) => StationLocation[] }
+  | { type: 'UNDO' }
+  | { type: 'REDO' };
+
+function historyReducer(state: HistoryState, action: HistoryAction): HistoryState {
+  switch (action.type) {
+    case 'LOAD_EXTERNAL':
+      return {
+        ...state,
+        locations: action.locations,
+      };
+    case 'COMMIT': {
+      const next = action.updater(state.locations);
+      return {
+        locations: next,
+        past: [...state.past.slice(-(MAX_HISTORY - 1)), state.locations],
+        future: [],
+        mutationSeq: state.mutationSeq + 1,
+      };
+    }
+    case 'UNDO': {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
+      return {
+        locations: previous,
+        past: state.past.slice(0, -1),
+        future: [state.locations, ...state.future.slice(0, MAX_HISTORY - 1)],
+        mutationSeq: state.mutationSeq + 1,
+      };
+    }
+    case 'REDO': {
+      if (state.future.length === 0) return state;
+      const next = state.future[0];
+      return {
+        locations: next,
+        past: [...state.past.slice(-(MAX_HISTORY - 1)), state.locations],
+        future: state.future.slice(1),
+        mutationSeq: state.mutationSeq + 1,
+      };
+    }
+    default:
+      return state;
+  }
+}
+
 export function useLocationsStore() {
-  const [locations, setLocations] = useState<StationLocation[]>([]);
+  const [state, dispatch] = useReducer(historyReducer, {
+    locations: [],
+    past: [],
+    future: [],
+    mutationSeq: 0,
+  });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('loading');
   const [syncMessage, setSyncMessage] = useState<string>('Loading CSV...');
   const [csvPath, setCsvPath] = useState<string>('definitions/Ile du Diable locations.csv');
 
-  const [past, setPast] = useState<StationLocation[][]>([]);
-  const [future, setFuture] = useState<StationLocation[][]>([]);
-
   const saveTimerRef = useRef<number | null>(null);
   const canPersistRef = useRef<boolean>(false);
-  const locationsRef = useRef<StationLocation[]>(locations);
-  locationsRef.current = locations;
+  const locationsRef = useRef<StationLocation[]>(state.locations);
+  locationsRef.current = state.locations;
 
-  const persistToDisk = useCallback((nextLocations: StationLocation[]) => {
+  // Persist to disk cleanly in an effect whenever a user mutation occurs (StrictMode-safe)
+  const lastPersistedSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (state.mutationSeq === 0 || state.mutationSeq === lastPersistedSeqRef.current) return;
+    lastPersistedSeqRef.current = state.mutationSeq;
     if (!canPersistRef.current) return;
+
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     setSyncStatus('saving');
     setSyncMessage('Writing CSV...');
 
+    const snapshot = state.locations;
     saveTimerRef.current = window.setTimeout(async () => {
       try {
-        const csvText = serializeLocationsCsv(nextLocations);
+        const csvText = serializeLocationsCsv(snapshot);
         const res = await fetch('/api/locations-csv', {
           method: 'PUT',
           headers: { 'Content-Type': 'text/csv; charset=utf-8' },
@@ -44,6 +113,15 @@ export function useLocationsStore() {
         setSyncMessage(`Save failed: ${String(err)}`);
       }
     }, 280);
+  }, [state.mutationSeq, state.locations]);
+
+  // Clear pending debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
   }, []);
 
   // Initial load from Vite CSV middleware
@@ -57,14 +135,14 @@ export function useLocationsStore() {
         const headerPath = res.headers.get('X-Csv-Path');
         if (!cancelled) {
           if (headerPath) setCsvPath(headerPath);
-          setLocations(parseLocationsCsv(text));
+          dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(text) });
           canPersistRef.current = true;
           setSyncStatus('synced');
           setSyncMessage('Synced with disk');
         }
       } catch {
         if (!cancelled) {
-          setLocations(parseLocationsCsv(FALLBACK_CSV));
+          dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(FALLBACK_CSV) });
           canPersistRef.current = false;
           setSyncStatus('static-mode');
           setSyncMessage('Static mode (use Export CSV to save)');
@@ -81,8 +159,7 @@ export function useLocationsStore() {
   useEffect(() => {
     if (!import.meta.hot) return;
     const handler = (payload: { content: string; path: string }) => {
-      const parsed = parseLocationsCsv(payload.content);
-      setLocations(parsed);
+      dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(payload.content) });
       setSyncStatus('external-update');
       setSyncMessage(`Reloaded from disk (${new Date().toLocaleTimeString()})`);
       window.setTimeout(() => {
@@ -95,19 +172,6 @@ export function useLocationsStore() {
     };
   }, []);
 
-  const commitChange = useCallback(
-    (updater: (prev: StationLocation[]) => StationLocation[]) => {
-      setLocations((prev) => {
-        const next = updater(prev);
-        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
-        setFuture([]);
-        persistToDisk(next);
-        return next;
-      });
-    },
-    [persistToDisk]
-  );
-
   const addLocation = useCallback(
     (loc: Omit<StationLocation, 'id'> & { id?: string }): StationLocation => {
       const existingIds = new Set(locationsRef.current.map((l) => l.id));
@@ -118,67 +182,46 @@ export function useLocationsStore() {
         id = `${baseId}-${n++}`;
       }
       const created: StationLocation = { ...loc, id };
-      commitChange((prev) => [...prev, created]);
+      dispatch({ type: 'COMMIT', updater: (prev) => [...prev, created] });
       return created;
     },
-    [commitChange]
+    []
   );
 
-  const updateLocation = useCallback(
-    (id: string, patch: Partial<StationLocation>) => {
-      commitChange((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
-    },
-    [commitChange]
-  );
+  const updateLocation = useCallback((id: string, patch: Partial<StationLocation>) => {
+    dispatch({
+      type: 'COMMIT',
+      updater: (prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+    });
+  }, []);
 
-  const deleteLocation = useCallback(
-    (id: string) => {
-      commitChange((prev) => prev.filter((l) => l.id !== id));
-    },
-    [commitChange]
-  );
+  const deleteLocation = useCallback((id: string) => {
+    dispatch({
+      type: 'COMMIT',
+      updater: (prev) => prev.filter((l) => l.id !== id),
+    });
+  }, []);
 
-  const replaceFromCsvText = useCallback(
-    (csvText: string) => {
-      const parsed = parseLocationsCsv(csvText);
-      commitChange(() => parsed);
-    },
-    [commitChange]
-  );
+  const replaceFromCsvText = useCallback((csvText: string) => {
+    const parsed = parseLocationsCsv(csvText);
+    dispatch({ type: 'COMMIT', updater: () => parsed });
+  }, []);
 
   const undo = useCallback(() => {
-    setPast((prevPast) => {
-      if (prevPast.length === 0) return prevPast;
-      const previous = prevPast[prevPast.length - 1];
-      setLocations((current) => {
-        setFuture((f) => [current, ...f.slice(0, MAX_HISTORY - 1)]);
-        persistToDisk(previous);
-        return previous;
-      });
-      return prevPast.slice(0, -1);
-    });
-  }, [persistToDisk]);
+    dispatch({ type: 'UNDO' });
+  }, []);
 
   const redo = useCallback(() => {
-    setFuture((prevFuture) => {
-      if (prevFuture.length === 0) return prevFuture;
-      const next = prevFuture[0];
-      setLocations((current) => {
-        setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), current]);
-        persistToDisk(next);
-        return next;
-      });
-      return prevFuture.slice(1);
-    });
-  }, [persistToDisk]);
+    dispatch({ type: 'REDO' });
+  }, []);
 
   return {
-    locations,
+    locations: state.locations,
     syncStatus,
     syncMessage,
     csvPath,
-    canUndo: past.length > 0,
-    canRedo: future.length > 0,
+    canUndo: state.past.length > 0,
+    canRedo: state.future.length > 0,
     addLocation,
     updateLocation,
     deleteLocation,

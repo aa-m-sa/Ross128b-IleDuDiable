@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StationLocation } from '../types/station';
 import type { WalkingConnection } from '../utils/connections';
 import { StationTrafficSim } from '../utils/trafficSim';
@@ -34,22 +34,36 @@ export function useSharedTrafficSim(
   runningRef.current = running;
   speedRef.current = speed;
 
-  // Rebuild simulation graph when station layout, connections, or selected building changes
-  const isFirstMount = useRef(true);
+  // Rebuild full simulation graph only when station layout or walking connections change
+  const isFirstGraphMount = useRef(true);
+  const selectedIdRef = useRef<string | null>(selectedLocationId);
+  selectedIdRef.current = selectedLocationId;
   useEffect(() => {
-    if (isFirstMount.current) {
-      isFirstMount.current = false;
+    if (isFirstGraphMount.current) {
+      isFirstGraphMount.current = false;
       return;
     }
     simRef.current = new StationTrafficSim(
       locations,
       connections,
-      selectedLocationId,
+      selectedIdRef.current,
       pedestrianCount
     );
     setVersion((v) => v + 1);
     listenersRef.current.forEach((fn) => fn(simRef.current));
-  }, [locations, connections, selectedLocationId, pedestrianCount]);
+  }, [locations, connections, pedestrianCount]);
+
+  // Swap only the selected building's interior agents without resetting trams, elevators, or exterior walkers
+  const isFirstSelMount = useRef(true);
+  useEffect(() => {
+    if (isFirstSelMount.current) {
+      isFirstSelMount.current = false;
+      return;
+    }
+    simRef.current.updateSelectedLocation(locations, connections, selectedLocationId);
+    setVersion((v) => v + 1);
+    listenersRef.current.forEach((fn) => fn(simRef.current));
+  }, [selectedLocationId, locations, connections]);
 
   // Single master animation loop driving all subscribed views in lockstep
   useEffect(() => {
@@ -77,13 +91,16 @@ export function useSharedTrafficSim(
     };
   }, []);
 
-  return {
-    simRef,
-    running,
-    setRunning,
-    speed,
-    setSpeed,
-    subscribe,
-    version,
-  };
+  return useMemo(
+    () => ({
+      simRef,
+      running,
+      setRunning,
+      speed,
+      setSpeed,
+      subscribe,
+      version,
+    }),
+    [running, speed, subscribe, version]
+  );
 }

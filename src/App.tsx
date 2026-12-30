@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AxialRingView } from './components/AxialRingView';
 import { CrossSectionView } from './components/CrossSectionView';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -155,17 +155,27 @@ export const App: React.FC = () => {
     if (selectedLocationId === id) setSelectedLocationId(null);
   };
 
-  const handleExportSvg = () => {
+  const handleToggleTheme = useCallback(
+    () => setTheme((t) => (t === 'blueprint' ? 'dark' : 'blueprint')),
+    []
+  );
+
+  const handleExportCsv = useCallback(
+    () => downloadLocationsCsv(store.locations),
+    [store.locations]
+  );
+
+  const handleExportSvg = useCallback(() => {
     if (unrolledSvgRef.current) {
       exportSvgPlate(unrolledSvgRef.current, `ile-du-diable-deck-${activeDeck}.svg`);
     }
-  };
+  }, [activeDeck]);
 
-  const handleExportPng = () => {
+  const handleExportPng = useCallback(() => {
     if (unrolledSvgRef.current) {
       exportPngPlate(unrolledSvgRef.current, `ile-du-diable-deck-${activeDeck}.png`, 2);
     }
-  };
+  }, [activeDeck]);
 
   return (
     <div className="app-shell">
@@ -173,7 +183,7 @@ export const App: React.FC = () => {
         activeDeck={activeDeck}
         onChangeDeck={setActiveDeck}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'blueprint' ? 'dark' : 'blueprint'))}
+        onToggleTheme={handleToggleTheme}
         syncStatus={store.syncStatus}
         syncMessage={store.syncMessage}
         csvPath={store.csvPath}
@@ -182,7 +192,7 @@ export const App: React.FC = () => {
         onUndo={store.undo}
         onRedo={store.redo}
         onImportCsv={store.replaceFromCsvText}
-        onExportCsv={() => downloadLocationsCsv(store.locations)}
+        onExportCsv={handleExportCsv}
         onExportSvg={handleExportSvg}
         onExportPng={handleExportPng}
       />
@@ -466,7 +476,6 @@ export const App: React.FC = () => {
                     showConnections={showConnections}
                     connections={walkingConnections}
                     trafficSim={trafficSim}
-                    activeSector={activeSector}
                     pinnedSector={pinnedSector}
                     selectedLocationId={selectedLocationId}
                     theme={theme}
@@ -531,7 +540,6 @@ export const App: React.FC = () => {
                   showConnections={showConnections}
                   connections={walkingConnections}
                   trafficSim={trafficSim}
-                  activeSector={activeSector}
                   pinnedSector={pinnedSector}
                   selectedLocationId={selectedLocationId}
                   theme={theme}

@@ -91,7 +91,7 @@ function layoutColumnY(
   }));
 }
 
-export const CrossSectionView: React.FC<CrossSectionViewProps> = ({
+const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
   locations,
   labelMode,
   editArteries,
@@ -689,3 +689,5 @@ export const CrossSectionView: React.FC<CrossSectionViewProps> = ({
     </div>
   );
 };
+
+export const CrossSectionView = React.memo(CrossSectionViewInner);

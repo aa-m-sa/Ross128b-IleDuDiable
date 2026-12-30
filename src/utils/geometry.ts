@@ -155,9 +155,47 @@ export function formatCoordSummary(loc: StationLocation): string {
 
 export type ArteryPassageMode = 'open' | 'tunnel' | 'underpass';
 
+// WeakMap caches a per-array O(1) cell-occupancy index for each immutable `locations` snapshot
+const passageIndexCache = new WeakMap<StationLocation[], Map<string, StationLocation>>();
+
+function getPassageIndex(locations: StationLocation[]): Map<string, StationLocation> {
+  const cached = passageIndexCache.get(locations);
+  if (cached) return cached;
+
+  const map = new Map<string, StationLocation>();
+  for (const loc of locations) {
+    if (
+      loc.zone !== 'ring' ||
+      loc.layer === 'artery' ||
+      loc.layer === 'marker' ||
+      loc.type === 'marker'
+    ) {
+      continue;
+    }
+    const isSolid = loc.layer === 'structure' && loc.type !== 'open_area';
+    const secs = expandSectors(loc.sectorStart, loc.sectorEnd);
+    const lanes = expandLanes(loc.laneStart, loc.laneEnd);
+    const decks = expandDecks(loc.deckStart, loc.deckEnd);
+    for (const s of secs) {
+      for (const l of lanes) {
+        for (const d of decks) {
+          const key = `${s}:${l}:${d}`;
+          const existing = map.get(key);
+          // Prefer an enclosing structure over an open area/atrium if both exist
+          if (!existing || (isSolid && (existing.layer !== 'structure' || existing.type === 'open_area'))) {
+            map.set(key, loc);
+          }
+        }
+      }
+    }
+  }
+  passageIndexCache.set(locations, map);
+  return map;
+}
+
 /**
  * Determines how an artery passes through a given (sector, lane, deck) cell
- * based on the host structure occupying that cell:
+ * based on the host structure occupying that cell (O(1) via WeakMap cache):
  *  - Empty / atrium / open_area -> 'open' (open sidewalk / open track)
  *  - bridge                     -> 'underpass' (building spans above artery)
  *  - structure (building, etc.) -> 'tunnel' (enclosed bore through building)
@@ -168,18 +206,7 @@ export function getArteryPassageMode(
   lane: Lane,
   deck: Deck
 ): { mode: ArteryPassageMode; host: StationLocation | null } {
-  let host: StationLocation | null = null;
-  for (const loc of locations) {
-    if (loc.zone !== 'ring' || loc.layer === 'artery' || loc.layer === 'marker' || loc.type === 'marker') {
-      continue;
-    }
-    if (!expandSectors(loc.sectorStart, loc.sectorEnd).includes(sector)) continue;
-    if (!expandLanes(loc.laneStart, loc.laneEnd).includes(lane)) continue;
-    if (!expandDecks(loc.deckStart, loc.deckEnd).includes(deck)) continue;
-    host = loc;
-    // Prefer an enclosing structure over an open area if both exist
-    if (loc.layer === 'structure' && loc.type !== 'open_area') break;
-  }
+  const host = getPassageIndex(locations).get(`${sector}:${lane}:${deck}`) ?? null;
 
   if (!host || host.layer === 'atrium' || host.type === 'open_area') {
     return { mode: 'open', host };

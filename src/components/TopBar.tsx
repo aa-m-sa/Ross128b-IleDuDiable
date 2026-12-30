@@ -30,7 +30,7 @@ interface TopBarProps {
   onExportPng: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+const TopBarInner: React.FC<TopBarProps> = ({
   activeDeck,
   onChangeDeck,
   theme,
@@ -151,3 +151,5 @@ export const TopBar: React.FC<TopBarProps> = ({
     </header>
   );
 };
+
+export const TopBar = React.memo(TopBarInner);
