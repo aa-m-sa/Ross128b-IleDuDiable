@@ -1,0 +1,595 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AxialRingView } from './components/AxialRingView';
+import { CrossSectionView } from './components/CrossSectionView';
+import { InspectorPanel } from './components/InspectorPanel';
+import { LocationIndexSidebar } from './components/LocationIndexSidebar';
+import { LocationsTable } from './components/LocationsTable';
+import { Ortho3DView } from './components/Ortho3DView';
+import { TopBar } from './components/TopBar';
+import { UnrolledIso3DView } from './components/UnrolledIso3DView';
+import {
+  UnrolledPlanView,
+  type DragSelection,
+  type LabelMode,
+} from './components/UnrolledPlanView';
+import { useConnectionRules } from './hooks/useConnectionRules';
+import { useLocationsStore } from './hooks/useLocationsStore';
+import { useSharedTrafficSim } from './hooks/useSharedTrafficSim';
+import type { Deck, Lane } from './types/station';
+import { downloadLocationsCsv, exportPngPlate, exportSvgPlate } from './utils/exportSvg';
+import { detectOverlaps } from './utils/geometry';
+import { planWalkingConnections } from './utils/connections';
+
+type WorkspaceTab = 'hybrid' | 'ortho3d' | 'table';
+
+export const App: React.FC = () => {
+  const store = useLocationsStore();
+  const connectionRules = useConnectionRules();
+
+  const [activeDeck, setActiveDeck] = useState<Deck | 'all'>('all');
+  const [unrolledMode, setUnrolledMode] = useState<'2d' | 'iso3d'>('2d');
+  const [layoutMode, setLayoutMode] = useState<'split' | 'strip'>('split');
+  const [toolMode, setToolMode] = useState<'block' | 'marker'>('block');
+  const [labelMode, setLabelMode] = useState<LabelMode>('balloons');
+  const [showBulkheads, setShowBulkheads] = useState<boolean>(true);
+  const [showArteries, setShowArteries] = useState<boolean>(true);
+  const [editArteries, setEditArteries] = useState<boolean>(false);
+  const [showConnections, setShowConnections] = useState<boolean>(true);
+  const [showMarkers, setShowMarkers] = useState<boolean>(true);
+  const [theme, setTheme] = useState<'blueprint' | 'dark'>('blueprint');
+  const [tab, setTab] = useState<WorkspaceTab>('hybrid');
+  const [indexOpen, setIndexOpen] = useState<boolean>(true);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+
+  const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+  const [pinnedSector, setPinnedSector] = useState<number>(1);
+  const [hoveredSector, setHoveredSector] = useState<number | null>(null);
+
+  const unrolledSvgRef = useRef<SVGSVGElement | null>(null);
+
+  const activeSector = hoveredSector ?? pinnedSector;
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  // Keyboard shortcuts for Undo / Redo
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) store.redo();
+        else store.undo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [store]);
+
+  const selectedLocation = useMemo(
+    () => store.locations.find((l) => l.id === selectedLocationId) ?? null,
+    [store.locations, selectedLocationId]
+  );
+
+  const warnings = useMemo(() => detectOverlaps(store.locations), [store.locations]);
+  const walkingConnections = useMemo(
+    () => planWalkingConnections(store.locations, connectionRules),
+    [store.locations, connectionRules]
+  );
+  const trafficSim = useSharedTrafficSim(
+    store.locations,
+    walkingConnections,
+    selectedLocationId,
+    240
+  );
+
+  const handleDragCreate = (sel: DragSelection) => {
+    const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
+    const created = store.addLocation({
+      zone: 'ring',
+      sectorStart: sel.sectorStart,
+      sectorEnd: sel.sectorEnd,
+      laneStart: sel.laneStart,
+      laneEnd: sel.laneEnd,
+      deckStart: deck,
+      deckEnd: deck,
+      name: `New Sector ${String(sel.sectorStart).padStart(2, '0')} Block`,
+      shortName: '',
+      type: 'building',
+      layer: 'structure',
+      notes: '',
+    });
+    setSelectedLocationId(created.id);
+    setPinnedSector(sel.sectorStart);
+  };
+
+  const handleCreateNew = () => {
+    const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
+    const created = store.addLocation({
+      zone: 'ring',
+      sectorStart: pinnedSector,
+      sectorEnd: pinnedSector,
+      laneStart: 'A',
+      laneEnd: 'B',
+      deckStart: deck,
+      deckEnd: deck,
+      name: `New Location S${String(pinnedSector).padStart(2, '0')}`,
+      shortName: '',
+      type: 'building',
+      layer: 'structure',
+      notes: '',
+    });
+    setSelectedLocationId(created.id);
+  };
+
+  const handlePlaceMarker = (sector: number, lane: Lane) => {
+    const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
+    const created = store.addLocation({
+      zone: 'ring',
+      sectorStart: sector,
+      sectorEnd: sector,
+      laneStart: lane,
+      laneEnd: lane,
+      deckStart: deck,
+      deckEnd: deck,
+      name: `New Marker S${String(sector).padStart(2, '0')}`,
+      shortName: '',
+      type: 'marker',
+      layer: 'marker',
+      notes: '',
+    });
+    setSelectedLocationId(created.id);
+    setPinnedSector(sector);
+  };
+
+  const handleCreateMarker = () => {
+    handlePlaceMarker(pinnedSector, 'C');
+  };
+
+  const handleDelete = (id: string) => {
+    store.deleteLocation(id);
+    if (selectedLocationId === id) setSelectedLocationId(null);
+  };
+
+  const handleExportSvg = () => {
+    if (unrolledSvgRef.current) {
+      exportSvgPlate(unrolledSvgRef.current, `ile-du-diable-deck-${activeDeck}.svg`);
+    }
+  };
+
+  const handleExportPng = () => {
+    if (unrolledSvgRef.current) {
+      exportPngPlate(unrolledSvgRef.current, `ile-du-diable-deck-${activeDeck}.png`, 2);
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <TopBar
+        activeDeck={activeDeck}
+        onChangeDeck={setActiveDeck}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'blueprint' ? 'dark' : 'blueprint'))}
+        syncStatus={store.syncStatus}
+        syncMessage={store.syncMessage}
+        csvPath={store.csvPath}
+        canUndo={store.canUndo}
+        canRedo={store.canRedo}
+        onUndo={store.undo}
+        onRedo={store.redo}
+        onImportCsv={store.replaceFromCsvText}
+        onExportCsv={() => downloadLocationsCsv(store.locations)}
+        onExportSvg={handleExportSvg}
+        onExportPng={handleExportPng}
+      />
+
+      <div
+        className={`workspace-body ${indexOpen ? 'has-index' : ''} ${
+          inspectorOpen ? 'has-inspector' : ''
+        }`}
+      >
+        {indexOpen && (
+          <LocationIndexSidebar
+            locations={store.locations}
+            activeDeck={activeDeck}
+            selectedLocationId={selectedLocationId}
+            onSelectLocation={setSelectedLocationId}
+            onHoverSector={setHoveredSector}
+            onPinSector={setPinnedSector}
+          />
+        )}
+        <main className="main-stage">
+          <div className="stage-tabs">
+            <div className="segmented">
+              <button
+                type="button"
+                className={tab === 'hybrid' ? 'active' : ''}
+                onClick={() => setTab('hybrid')}
+              >
+                Hybrid Master Plate
+              </button>
+              <button
+                type="button"
+                className={tab === 'ortho3d' ? 'active' : ''}
+                onClick={() => setTab('ortho3d')}
+              >
+                3D Orthographic Focus
+              </button>
+              <button
+                type="button"
+                className={tab === 'table' ? 'active' : ''}
+                onClick={() => setTab('table')}
+              >
+                CSV Table ({store.locations.length})
+              </button>
+            </div>
+
+            {tab === 'hybrid' && (
+              <div className="stage-options">
+                <div className="segmented" title="Label display mode across all views">
+                  <button
+                    type="button"
+                    className={labelMode === 'balloons' ? 'active' : ''}
+                    onClick={() => setLabelMode('balloons')}
+                  >
+                    Balloons
+                  </button>
+                  <button
+                    type="button"
+                    className={labelMode === 'inline' ? 'active' : ''}
+                    onClick={() => setLabelMode('inline')}
+                  >
+                    Inline
+                  </button>
+                  <button
+                    type="button"
+                    className={labelMode === 'off' ? 'active' : ''}
+                    onClick={() => setLabelMode('off')}
+                  >
+                    Off
+                  </button>
+                </div>
+                <label className="mini-check">
+                  <input
+                    type="checkbox"
+                    checked={showBulkheads}
+                    onChange={(e) => setShowBulkheads(e.target.checked)}
+                  />
+                  <span>Bulkheads</span>
+                </label>
+                <label className="mini-check">
+                  <input
+                    type="checkbox"
+                    checked={showArteries}
+                    onChange={(e) => setShowArteries(e.target.checked)}
+                  />
+                  <span>Arteries</span>
+                </label>
+                {showArteries && (
+                  <label className="mini-check" title="Unlock arteries to click/edit them directly on the map">
+                    <input
+                      type="checkbox"
+                      checked={editArteries}
+                      onChange={(e) => setEditArteries(e.target.checked)}
+                    />
+                    <span>Edit Arteries</span>
+                  </label>
+                )}
+                <label className="mini-check" title="Show auto-planned walking alleys, inter-building passages, and vertical lifts">
+                  <input
+                    type="checkbox"
+                    checked={showConnections}
+                    onChange={(e) => setShowConnections(e.target.checked)}
+                  />
+                  <span>Connections</span>
+                </label>
+                <label className="mini-check">
+                  <input
+                    type="checkbox"
+                    checked={showMarkers}
+                    onChange={(e) => setShowMarkers(e.target.checked)}
+                  />
+                  <span>Markers</span>
+                </label>
+                <div className="segmented" title="Synchronized live pedestrian, tram & spoke elevator simulation across all views">
+                  <button
+                    type="button"
+                    className={trafficSim.running ? 'active' : ''}
+                    onClick={() => trafficSim.setRunning((v) => !v)}
+                  >
+                    {trafficSim.running ? '⏸ Sim' : '▶ Sim'}
+                  </button>
+                  <button
+                    type="button"
+                    className={trafficSim.speed === 3 ? 'active' : ''}
+                    onClick={() => trafficSim.setSpeed((s) => (s === 1 ? 3 : 1))}
+                    title="Toggle 1x / 3x simulation speed"
+                  >
+                    {trafficSim.speed}×
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="tiny-btn"
+                  onClick={() => setIndexOpen((v) => !v)}
+                  title="Show or hide the left Location Index sidebar"
+                >
+                  {indexOpen ? '◂ Hide Index' : 'Index ▸'}
+                </button>
+                <button
+                  type="button"
+                  className="tiny-btn"
+                  onClick={() => setInspectorOpen((v) => !v)}
+                  title="Show or hide the right Inspector sidebar for more map space"
+                >
+                  {inspectorOpen ? 'Hide Inspector ▸' : '◂ Inspector'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {tab === 'hybrid' && (
+            <div className="hybrid-grid">
+              <section className="card card-unrolled">
+                <div className="card-header">
+                  <h3>
+                    Unrolled Constant-g Axial Plan ·{' '}
+                    {activeDeck === 'all' ? 'All Decks (D1–D4)' : `Deck ${activeDeck}`}
+                  </h3>
+                  <div className="header-right-group">
+                    <div className="segmented" title="Switch between 2D flat editor and 3D exploded deck stack">
+                      <button
+                        type="button"
+                        className={unrolledMode === '2d' ? 'active' : ''}
+                        onClick={() => setUnrolledMode('2d')}
+                      >
+                        2D Plan
+                      </button>
+                      <button
+                        type="button"
+                        className={unrolledMode === 'iso3d' ? 'active' : ''}
+                        onClick={() => setUnrolledMode('iso3d')}
+                      >
+                        3D Decks
+                      </button>
+                    </div>
+                    <span className="mono-badge">
+                      Active Sector: S{String(activeSector).padStart(2, '0')}
+                    </span>
+                  </div>
+                </div>
+                {unrolledMode === '2d' ? (
+                  <>
+                    <div className="unrolled-iso-toolbar">
+                      <div className="segmented">
+                        <button
+                          type="button"
+                          className={toolMode === 'block' ? 'active' : ''}
+                          onClick={() => setToolMode('block')}
+                        >
+                          Draw Block
+                        </button>
+                        <button
+                          type="button"
+                          className={toolMode === 'marker' ? 'active' : ''}
+                          onClick={() => setToolMode('marker')}
+                        >
+                          Place Marker
+                        </button>
+                      </div>
+                      <div className="segmented">
+                        <button
+                          type="button"
+                          className={layoutMode === 'split' ? 'active' : ''}
+                          onClick={() => setLayoutMode('split')}
+                        >
+                          Split (01–24 / 25–48)
+                        </button>
+                        <button
+                          type="button"
+                          className={layoutMode === 'strip' ? 'active' : ''}
+                          onClick={() => setLayoutMode('strip')}
+                        >
+                          Single Strip
+                        </button>
+                      </div>
+                      <span className="drag-hint">
+                        {toolMode === 'marker'
+                          ? 'Click any cell (even inside a building) to drop a marker'
+                          : 'Drag across cells to create a block'}
+                      </span>
+                    </div>
+                    <UnrolledPlanView
+                      locations={store.locations}
+                      activeDeck={activeDeck}
+                      layoutMode={layoutMode}
+                      toolMode={toolMode}
+                      labelMode={labelMode}
+                      showBulkheads={showBulkheads}
+                      showArteries={showArteries}
+                      editArteries={editArteries}
+                      showConnections={showConnections}
+                      connections={walkingConnections}
+                      trafficSim={trafficSim}
+                      showMarkers={showMarkers}
+                      selectedLocationId={selectedLocationId}
+                      activeSector={activeSector}
+                      onSelectLocation={setSelectedLocationId}
+                      onHoverSector={setHoveredSector}
+                      onPinSector={setPinnedSector}
+                      onDragCreate={handleDragCreate}
+                      onPlaceMarker={handlePlaceMarker}
+                      svgRef={unrolledSvgRef}
+                    />
+                  </>
+                ) : (
+                  <UnrolledIso3DView
+                    locations={store.locations}
+                    activeDeck={activeDeck}
+                    labelMode={labelMode}
+                    showBulkheads={showBulkheads}
+                    showArteries={showArteries}
+                    showConnections={showConnections}
+                    connections={walkingConnections}
+                    trafficSim={trafficSim}
+                    showMarkers={showMarkers}
+                    selectedLocationId={selectedLocationId}
+                    activeSector={activeSector}
+                    pinnedSector={pinnedSector}
+                    onChangeDeck={setActiveDeck}
+                    onSelectLocation={setSelectedLocationId}
+                    onHoverSector={setHoveredSector}
+                    onPinSector={setPinnedSector}
+                    svgRef={unrolledSvgRef}
+                  />
+                )}
+              </section>
+
+              <div className="lower-hybrid">
+                <section className="card card-3d-prominent">
+                  <div className="card-header">
+                    <h3>3D Orthographic View</h3>
+                    <button type="button" className="link-btn" onClick={() => setTab('ortho3d')}>
+                      Expand ↗
+                    </button>
+                  </div>
+                  <Ortho3DView
+                    locations={store.locations}
+                    activeDeck={activeDeck}
+                    labelMode={labelMode}
+                    showArteries={showArteries}
+                    editArteries={editArteries}
+                    showConnections={showConnections}
+                    connections={walkingConnections}
+                    trafficSim={trafficSim}
+                    activeSector={activeSector}
+                    pinnedSector={pinnedSector}
+                    selectedLocationId={selectedLocationId}
+                    theme={theme}
+                    onSelectLocation={setSelectedLocationId}
+                    onPinSector={setPinnedSector}
+                  />
+                </section>
+
+                <div className="lower-side-stack">
+                  <section className="card">
+                    <div className="card-header">
+                      <h3>Axial Ring View</h3>
+                      <span className="mono-badge">From Stellar Pole</span>
+                    </div>
+                    <AxialRingView
+                      locations={store.locations}
+                      labelMode={labelMode}
+                      trafficSim={trafficSim}
+                      activeSector={activeSector}
+                      selectedLocationId={selectedLocationId}
+                      onSelectLocation={setSelectedLocationId}
+                      onHoverSector={setHoveredSector}
+                      onPinSector={setPinnedSector}
+                    />
+                  </section>
+
+                  <section className="card">
+                    <div className="card-header">
+                      <h3>Live Cross-Section</h3>
+                      <span className="mono-badge">S{String(activeSector).padStart(2, '0')} · 74m × 18m</span>
+                    </div>
+                    <CrossSectionView
+                      locations={store.locations}
+                      labelMode={labelMode}
+                      editArteries={editArteries}
+                      trafficSim={trafficSim}
+                      sector={activeSector}
+                      selectedLocationId={selectedLocationId}
+                      onSelectLocation={setSelectedLocationId}
+                    />
+                  </section>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'ortho3d' && (
+            <div className="ortho3d-focus-layout">
+              <section className="card card-3d-full">
+                <div className="card-header">
+                  <h3>3D Orthographic View — Île du Diable</h3>
+                  <span className="mono-badge">
+                    Drag to orbit · Scroll to zoom · Click block to inspect
+                  </span>
+                </div>
+                <Ortho3DView
+                  locations={store.locations}
+                  activeDeck={activeDeck}
+                  labelMode={labelMode}
+                  showArteries={showArteries}
+                  editArteries={editArteries}
+                  showConnections={showConnections}
+                  connections={walkingConnections}
+                  trafficSim={trafficSim}
+                  activeSector={activeSector}
+                  pinnedSector={pinnedSector}
+                  selectedLocationId={selectedLocationId}
+                  theme={theme}
+                  onSelectLocation={setSelectedLocationId}
+                  onPinSector={setPinnedSector}
+                />
+              </section>
+              <section className="card card-xsec-side">
+                <div className="card-header">
+                  <h3>Cross-Section · S{String(activeSector).padStart(2, '0')}</h3>
+                </div>
+                <CrossSectionView
+                  locations={store.locations}
+                  labelMode={labelMode}
+                  editArteries={editArteries}
+                  trafficSim={trafficSim}
+                  sector={activeSector}
+                  selectedLocationId={selectedLocationId}
+                  onSelectLocation={setSelectedLocationId}
+                />
+              </section>
+            </div>
+          )}
+
+          {tab === 'table' && (
+            <section className="card card-table">
+              <LocationsTable
+                locations={store.locations}
+                selectedLocationId={selectedLocationId}
+                onSelectLocation={setSelectedLocationId}
+                onJumpToSector={(sec) => {
+                  setPinnedSector(sec);
+                  setTab('hybrid');
+                }}
+              />
+            </section>
+          )}
+        </main>
+
+        {inspectorOpen && (
+          <InspectorPanel
+            location={selectedLocation}
+            locations={store.locations}
+            warnings={warnings}
+            onUpdate={store.updateLocation}
+            onDelete={handleDelete}
+            onCreateNew={handleCreateNew}
+            onCreateMarker={handleCreateMarker}
+            onSelectLocation={(id) => {
+              setSelectedLocationId(id);
+              const loc = store.locations.find((l) => l.id === id);
+              if (loc?.sectorStart) setPinnedSector(loc.sectorStart);
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default App;

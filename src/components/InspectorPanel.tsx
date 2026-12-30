@@ -1,0 +1,436 @@
+import React from 'react';
+import { AlertTriangle, MapPin, Plus, Trash2 } from 'lucide-react';
+import {
+  DECKS,
+  LANES,
+  LOCATION_LAYERS,
+  LOCATION_TYPES,
+  LOCATION_TYPE_STYLES,
+  SECTORS_COUNT,
+  SPOKE_NAMES,
+  ZONES,
+  type Deck,
+  type LocationLayer,
+  type LocationType,
+  type OverlapWarning,
+  type StationLocation,
+  type Zone,
+} from '../types/station';
+import {
+  computeFloorAreaSqM,
+  formatCoordSummary,
+  getIntersectingArteries,
+  getShortLabel,
+} from '../utils/geometry';
+
+interface InspectorPanelProps {
+  location: StationLocation | null;
+  locations: StationLocation[];
+  warnings: OverlapWarning[];
+  onUpdate: (id: string, patch: Partial<StationLocation>) => void;
+  onDelete: (id: string) => void;
+  onCreateNew: () => void;
+  onCreateMarker: () => void;
+  onSelectLocation: (id: string) => void;
+}
+
+export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+  location,
+  locations,
+  warnings,
+  onUpdate,
+  onDelete,
+  onCreateNew,
+  onCreateMarker,
+  onSelectLocation,
+}) => {
+  const relevantWarnings = location
+    ? warnings.filter((w) => w.locationIds.includes(location.id))
+    : warnings;
+  const isMarker = location != null && (location.type === 'marker' || location.layer === 'marker');
+  const intersectingArteries = location ? getIntersectingArteries(location, locations) : [];
+
+  return (
+    <aside className="inspector-panel">
+      <div className="panel-header">
+        <h2>Inspector</h2>
+        <div className="header-actions">
+          <button type="button" className="secondary-btn" onClick={onCreateMarker} title="Drop a point-of-interest marker">
+            <MapPin size={13} />
+            <span>Marker</span>
+          </button>
+          <button type="button" className="primary-btn" onClick={onCreateNew} title="Add a new building or block">
+            <Plus size={14} />
+            <span>Block</span>
+          </button>
+        </div>
+      </div>
+
+      {!location ? (
+        <div className="inspector-empty">
+          <p>Select any block, artery, or dock on the 2D or 3D maps — or drag across cells on the unrolled plan to create a new location.</p>
+          <p className="hint-text">
+            Edits automatically write back to <code>definitions/Ile du Diable locations.csv</code>, and external edits to that CSV reload live.
+          </p>
+        </div>
+      ) : (
+        <div className="inspector-form">
+          <div className="inspector-summary">
+            <span
+              className="type-swatch"
+              style={{
+                background: LOCATION_TYPE_STYLES[location.type].fill,
+                borderColor: LOCATION_TYPE_STYLES[location.type].stroke,
+              }}
+            />
+            <div>
+              <div className="summary-coords">{formatCoordSummary(location)}</div>
+              {location.zone === 'ring' && !isMarker && (
+                <div className="summary-area">
+                  ~{Math.round(computeFloorAreaSqM(location)).toLocaleString()} m² gross floor area
+                </div>
+              )}
+              {isMarker && <div className="summary-area">Point-of-interest marker (no overlap collision)</div>}
+            </div>
+          </div>
+
+          {intersectingArteries.length > 0 && (
+            <div className="transit-info-box">
+              <div className="transit-info-title">Transit Passing Through</div>
+              <div className="transit-chips">
+                {intersectingArteries.map(({ artery, mode }) => (
+                  <button
+                    key={artery.id}
+                    type="button"
+                    className={`transit-chip mode-${mode}`}
+                    onClick={() => onSelectLocation(artery.id)}
+                    title={`Click to inspect ${artery.name}`}
+                  >
+                    {getShortLabel(artery, 16)} · {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <label className="field">
+            <span>Name</span>
+            <input
+              type="text"
+              value={location.name}
+              onChange={(e) => onUpdate(location.id, { name: e.target.value })}
+            />
+          </label>
+
+          <label className="field">
+            <span>Short Name (Balloon Label — leave blank for auto)</span>
+            <input
+              type="text"
+              value={location.shortName}
+              placeholder={`Auto: ${getShortLabel({ name: location.name, shortName: '' })}`}
+              onChange={(e) => onUpdate(location.id, { shortName: e.target.value })}
+            />
+          </label>
+
+          <div className="field-row">
+            <label className="field">
+              <span>Zone</span>
+              <select
+                value={location.zone}
+                onChange={(e) => {
+                  const zone = e.target.value as Zone;
+                  if (zone === 'ring') {
+                    onUpdate(location.id, {
+                      zone,
+                      sectorStart: location.sectorStart ?? 1,
+                      sectorEnd: location.sectorEnd ?? 1,
+                      laneStart: location.laneStart ?? 'A',
+                      laneEnd: location.laneEnd ?? 'A',
+                      deckStart: location.deckStart ?? 1,
+                      deckEnd: location.deckEnd ?? 1,
+                    });
+                  } else {
+                    onUpdate(location.id, {
+                      zone,
+                      sectorStart: null,
+                      sectorEnd: null,
+                      laneStart: 'A',
+                      laneEnd: 'A',
+                      deckStart: null,
+                      deckEnd: null,
+                    });
+                  }
+                }}
+              >
+                {ZONES.map((z) => (
+                  <option key={z} value={z}>
+                    {z.replace('_', ' ')}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Type</span>
+              <select
+                value={location.type}
+                onChange={(e) => {
+                  const nextType = e.target.value as LocationType;
+                  if (nextType === 'marker') {
+                    onUpdate(location.id, {
+                      type: nextType,
+                      layer: 'marker',
+                      sectorEnd: location.sectorStart,
+                      laneEnd: location.laneStart,
+                      deckEnd: location.deckStart,
+                    });
+                  } else {
+                    onUpdate(location.id, {
+                      type: nextType,
+                      layer: location.layer === 'marker' ? 'structure' : location.layer,
+                    });
+                  }
+                }}
+              >
+                {LOCATION_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {LOCATION_TYPE_STYLES[t].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="field">
+            <span>Layer / Overlap Rule</span>
+            <select
+              value={location.layer}
+              onChange={(e) => onUpdate(location.id, { layer: e.target.value as LocationLayer })}
+            >
+              {LOCATION_LAYERS.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {location.zone === 'ring' && isMarker ? (
+            <div className="field-row-3">
+              <label className="field">
+                <span>Sector</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={SECTORS_COUNT}
+                  value={location.sectorStart ?? 1}
+                  onChange={(e) => {
+                    const sec = Math.min(SECTORS_COUNT, Math.max(1, Number(e.target.value) || 1));
+                    onUpdate(location.id, { sectorStart: sec, sectorEnd: sec });
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>Lane</span>
+                <select
+                  value={location.laneStart ?? 'A'}
+                  onChange={(e) =>
+                    onUpdate(location.id, { laneStart: e.target.value, laneEnd: e.target.value })
+                  }
+                >
+                  {LANES.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Deck</span>
+                <select
+                  value={location.deckStart ?? 1}
+                  onChange={(e) => {
+                    const d = Number(e.target.value) as Deck;
+                    onUpdate(location.id, { deckStart: d, deckEnd: d });
+                  }}
+                >
+                  {DECKS.map((d) => (
+                    <option key={d} value={d}>
+                      D{d}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : location.zone === 'ring' ? (
+            <>
+              <div className="field-section-head">
+                <span>Sectors (1–48, wrap-around OK)</span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => onUpdate(location.id, { sectorStart: 1, sectorEnd: SECTORS_COUNT })}
+                >
+                  Ring-wide
+                </button>
+              </div>
+              <div className="field-row">
+                <label className="field">
+                  <span>Start</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={SECTORS_COUNT}
+                    value={location.sectorStart ?? 1}
+                    onChange={(e) =>
+                      onUpdate(location.id, {
+                        sectorStart: Math.min(SECTORS_COUNT, Math.max(1, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  <span>End</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={SECTORS_COUNT}
+                    value={location.sectorEnd ?? location.sectorStart ?? 1}
+                    onChange={(e) =>
+                      onUpdate(location.id, {
+                        sectorEnd: Math.min(SECTORS_COUNT, Math.max(1, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div className="field-row">
+                <label className="field">
+                  <span>Lane Start</span>
+                  <select
+                    value={location.laneStart ?? 'A'}
+                    onChange={(e) => onUpdate(location.id, { laneStart: e.target.value })}
+                  >
+                    {LANES.map((l) => (
+                      <option key={l} value={l}>
+                        Lane {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Lane End</span>
+                  <select
+                    value={location.laneEnd ?? location.laneStart ?? 'A'}
+                    onChange={(e) => onUpdate(location.id, { laneEnd: e.target.value })}
+                  >
+                    {LANES.map((l) => (
+                      <option key={l} value={l}>
+                        Lane {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="field-row">
+                <label className="field">
+                  <span>Deck Start</span>
+                  <select
+                    value={location.deckStart ?? 1}
+                    onChange={(e) =>
+                      onUpdate(location.id, { deckStart: Number(e.target.value) as Deck })
+                    }
+                  >
+                    {DECKS.map((d) => (
+                      <option key={d} value={d}>
+                        Deck {d}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Deck End</span>
+                  <select
+                    value={location.deckEnd ?? location.deckStart ?? 1}
+                    onChange={(e) =>
+                      onUpdate(location.id, { deckEnd: Number(e.target.value) as Deck })
+                    }
+                  >
+                    {DECKS.map((d) => (
+                      <option key={d} value={d}>
+                        Deck {d}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </>
+          ) : (
+            <label className="field">
+              <span>Spoke Connector</span>
+              <select
+                value={location.laneStart ?? 'A'}
+                onChange={(e) =>
+                  onUpdate(location.id, { laneStart: e.target.value, laneEnd: e.target.value })
+                }
+              >
+                {SPOKE_NAMES.map((s) => (
+                  <option key={s} value={s}>
+                    Spoke {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label className="field">
+            <span>Notes</span>
+            <textarea
+              rows={3}
+              value={location.notes}
+              onChange={(e) => onUpdate(location.id, { notes: e.target.value })}
+            />
+          </label>
+
+          <div className="inspector-footer">
+            <span className="id-pill">id: {location.id}</span>
+            <button
+              type="button"
+              className="danger-btn"
+              onClick={() => onDelete(location.id)}
+            >
+              <Trash2 size={14} />
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {relevantWarnings.length > 0 && (
+        <div className="warnings-box">
+          <div className="warnings-title">
+            <AlertTriangle size={14} />
+            <span>
+              {location ? 'Location Overlaps' : `Station Overlaps (${relevantWarnings.length})`}
+            </span>
+          </div>
+          <ul>
+            {relevantWarnings.map((w) => (
+              <li key={w.id} className={`warn-${w.severity}`}>
+                <button
+                  type="button"
+                  className="warn-btn"
+                  onClick={() => onSelectLocation(w.locationIds[0])}
+                >
+                  {w.message}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </aside>
+  );
+};

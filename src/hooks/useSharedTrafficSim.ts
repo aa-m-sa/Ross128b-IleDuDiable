@@ -1,0 +1,89 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { StationLocation } from '../types/station';
+import type { WalkingConnection } from '../utils/connections';
+import { StationTrafficSim } from '../utils/trafficSim';
+
+export type SimTickListener = (sim: StationTrafficSim) => void;
+
+export interface SharedTrafficSim {
+  simRef: React.MutableRefObject<StationTrafficSim>;
+  running: boolean;
+  setRunning: React.Dispatch<React.SetStateAction<boolean>>;
+  speed: number;
+  setSpeed: React.Dispatch<React.SetStateAction<number>>;
+  subscribe: (listener: SimTickListener) => () => void;
+  version: number;
+}
+
+export function useSharedTrafficSim(
+  locations: StationLocation[],
+  connections: WalkingConnection[],
+  selectedLocationId: string | null,
+  pedestrianCount = 240
+): SharedTrafficSim {
+  const [running, setRunning] = useState<boolean>(true);
+  const [speed, setSpeed] = useState<number>(1);
+  const [version, setVersion] = useState<number>(0);
+
+  const simRef = useRef<StationTrafficSim>(
+    new StationTrafficSim(locations, connections, selectedLocationId, pedestrianCount)
+  );
+  const listenersRef = useRef<Set<SimTickListener>>(new Set());
+  const runningRef = useRef<boolean>(running);
+  const speedRef = useRef<number>(speed);
+  runningRef.current = running;
+  speedRef.current = speed;
+
+  // Rebuild simulation graph when station layout, connections, or selected building changes
+  const isFirstMount = useRef(true);
+  useEffect(() => {
+    if (isFirstMount.current) {
+      isFirstMount.current = false;
+      return;
+    }
+    simRef.current = new StationTrafficSim(
+      locations,
+      connections,
+      selectedLocationId,
+      pedestrianCount
+    );
+    setVersion((v) => v + 1);
+    listenersRef.current.forEach((fn) => fn(simRef.current));
+  }, [locations, connections, selectedLocationId, pedestrianCount]);
+
+  // Single master animation loop driving all subscribed views in lockstep
+  useEffect(() => {
+    let rafId = 0;
+    let lastTime = performance.now();
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      if (runningRef.current) {
+        simRef.current.step(dt * speedRef.current);
+        listenersRef.current.forEach((fn) => fn(simRef.current));
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const subscribe = useCallback((listener: SimTickListener) => {
+    listenersRef.current.add(listener);
+    // Immediately push current positions so newly mounted views align on frame 0
+    listener(simRef.current);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  return {
+    simRef,
+    running,
+    setRunning,
+    speed,
+    setSpeed,
+    subscribe,
+    version,
+  };
+}

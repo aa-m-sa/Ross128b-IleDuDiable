@@ -1,0 +1,70 @@
+{
+  "maxAlleySteps": 5,
+  "allowVerticalLifts": true,
+  "connectToWalkways": true,
+  "connectToAtriums": true,
+  "directBuildingLinks": {
+    "building": [
+      "building",
+      "commercial",
+      "hospitality",
+      "education",
+      "athletics",
+      "medical"
+    ],
+    "commercial": [
+      "commercial",
+      "building",
+      "hospitality",
+      "athletics"
+    ],
+    "hospitality": [
+      "hospitality",
+      "commercial",
+      "building",
+      "athletics"
+    ],
+    "residential": [
+      "residential",
+      "athletics",
+      "education"
+    ],
+    "education": [
+      "education",
+      "building",
+      "residential",
+      "athletics"
+    ],
+    "athletics": [
+      "athletics",
+      "residential",
+      "hospitality",
+      "commercial",
+      "education",
+      "building"
+    ],
+    "medical": [
+      "medical",
+      "emergency",
+      "building"
+    ],
+    "emergency": [
+      "emergency",
+      "medical",
+      "security"
+    ],
+    "security": [
+      "security",
+      "emergency"
+    ],
+    "diplomatic": [],
+    "industrial": [
+      "industrial",
+      "utility"
+    ],
+    "utility": [
+      "utility",
+      "industrial"
+    ]
+  }
+}
