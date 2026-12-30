@@ -6,6 +6,7 @@ node_modules/
 dist/
 dist-ssr/
 *.tsbuildinfo
+test-results/
 
 # Logs
 logs/
@@ -15,6 +16,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
+
 
 # Environment files
 .env
