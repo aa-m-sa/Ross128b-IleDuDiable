@@ -56,7 +56,7 @@ describe('CSV utilities', () => {
         sectorStart: null,
         sectorEnd: null,
         laneStart: 'A',
-        laneEnd: null,
+        laneEnd: 'A',
         deckStart: null,
         deckEnd: null,
         name: 'Spoke A Transfer Dock',

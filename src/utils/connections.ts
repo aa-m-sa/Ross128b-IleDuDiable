@@ -115,10 +115,12 @@ export function planWalkingConnections(
     const backboneAt = new Map<string, string>(); // key -> locId
     const buildingAt = new Map<string, StationLocation>(); // key -> building
 
-    // Spoke elevator hubs on Lane C/D serve as vertical walking nodes on every deck
-    for (const sec of spokeHubSectors) {
-      backboneAt.set(cellKey(sec, 2), `spoke-hub-s${sec}`);
-      backboneAt.set(cellKey(sec, 3), `spoke-hub-s${sec}`);
+    // Spoke elevator terminals on Lane C/D serve as walking hubs on D1 and D3 (pass-through only on D2/D4)
+    if (deck === 1 || deck === 3) {
+      for (const sec of spokeHubSectors) {
+        backboneAt.set(cellKey(sec, 2), `spoke-hub-s${sec}`);
+        backboneAt.set(cellKey(sec, 3), `spoke-hub-s${sec}`);
+      }
     }
 
     if (rules.connectToWalkways) {
