@@ -106,27 +106,30 @@ export const App: React.FC = () => {
     240
   );
 
-  const handleDragCreate = (sel: DragSelection) => {
-    const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
-    const created = store.addLocation({
-      zone: 'ring',
-      sectorStart: sel.sectorStart,
-      sectorEnd: sel.sectorEnd,
-      laneStart: sel.laneStart,
-      laneEnd: sel.laneEnd,
-      deckStart: deck,
-      deckEnd: deck,
-      name: `New Sector ${String(sel.sectorStart).padStart(2, '0')} Block`,
-      shortName: '',
-      type: 'building',
-      layer: 'structure',
-      notes: '',
-    });
-    setSelectedLocationId(created.id);
-    setPinnedSector(sel.sectorStart);
-  };
+  const handleDragCreate = useCallback(
+    (sel: DragSelection) => {
+      const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
+      const created = store.addLocation({
+        zone: 'ring',
+        sectorStart: sel.sectorStart,
+        sectorEnd: sel.sectorEnd,
+        laneStart: sel.laneStart,
+        laneEnd: sel.laneEnd,
+        deckStart: deck,
+        deckEnd: deck,
+        name: `New Sector ${String(sel.sectorStart).padStart(2, '0')} Block`,
+        shortName: '',
+        type: 'building',
+        layer: 'structure',
+        notes: '',
+      });
+      setSelectedLocationId(created.id);
+      setPinnedSector(sel.sectorStart);
+    },
+    [activeDeck, store.addLocation]
+  );
 
-  const handleCreateNew = () => {
+  const handleCreateNew = useCallback(() => {
     const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
     const created = store.addLocation({
       zone: 'ring',
@@ -143,36 +146,51 @@ export const App: React.FC = () => {
       notes: '',
     });
     setSelectedLocationId(created.id);
-  };
+  }, [activeDeck, pinnedSector, store.addLocation]);
 
-  const handlePlaceMarker = (sector: number, lane: Lane) => {
-    const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
-    const created = store.addLocation({
-      zone: 'ring',
-      sectorStart: sector,
-      sectorEnd: sector,
-      laneStart: lane,
-      laneEnd: lane,
-      deckStart: deck,
-      deckEnd: deck,
-      name: `New Marker S${String(sector).padStart(2, '0')}`,
-      shortName: '',
-      type: 'marker',
-      layer: 'marker',
-      notes: '',
-    });
-    setSelectedLocationId(created.id);
-    setPinnedSector(sector);
-  };
+  const handlePlaceMarker = useCallback(
+    (sector: number, lane: Lane) => {
+      const deck: Deck = activeDeck === 'all' ? 1 : activeDeck;
+      const created = store.addLocation({
+        zone: 'ring',
+        sectorStart: sector,
+        sectorEnd: sector,
+        laneStart: lane,
+        laneEnd: lane,
+        deckStart: deck,
+        deckEnd: deck,
+        name: `New Marker S${String(sector).padStart(2, '0')}`,
+        shortName: '',
+        type: 'marker',
+        layer: 'marker',
+        notes: '',
+      });
+      setSelectedLocationId(created.id);
+      setPinnedSector(sector);
+    },
+    [activeDeck, store.addLocation]
+  );
 
-  const handleCreateMarker = () => {
+  const handleCreateMarker = useCallback(() => {
     handlePlaceMarker(pinnedSector, 'C');
-  };
+  }, [handlePlaceMarker, pinnedSector]);
 
-  const handleDelete = (id: string) => {
-    store.deleteLocation(id);
-    if (selectedLocationId === id) setSelectedLocationId(null);
-  };
+  const handleDelete = useCallback(
+    (id: string) => {
+      store.deleteLocation(id);
+      setSelectedLocationId((cur) => (cur === id ? null : cur));
+    },
+    [store.deleteLocation]
+  );
+
+  const handleInspectorSelect = useCallback(
+    (id: string) => {
+      setSelectedLocationId(id);
+      const loc = store.locations.find((l) => l.id === id);
+      if (loc?.sectorStart) setPinnedSector(loc.sectorStart);
+    },
+    [store.locations]
+  );
 
   const handleToggleTheme = useCallback(
     () => setTheme((t) => (t === 'blueprint' ? 'dark' : 'blueprint')),
@@ -703,11 +721,7 @@ export const App: React.FC = () => {
             onDelete={handleDelete}
             onCreateNew={handleCreateNew}
             onCreateMarker={handleCreateMarker}
-            onSelectLocation={(id) => {
-              setSelectedLocationId(id);
-              const loc = store.locations.find((l) => l.id === id);
-              if (loc?.sectorStart) setPinnedSector(loc.sectorStart);
-            }}
+            onSelectLocation={handleInspectorSelect}
           />
         )}
       </div>

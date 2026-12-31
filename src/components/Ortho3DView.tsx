@@ -274,10 +274,34 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   balloonScopeRef.current = balloonScope;
   const spinSectorRef = useRef<number>(spinSector);
   spinSectorRef.current = spinSector;
+  const pinnedSectorRef = useRef<number>(pinnedSector);
+  pinnedSectorRef.current = pinnedSector;
   const selectedIdRef = useRef<string | null>(selectedLocationId);
   selectedIdRef.current = selectedLocationId;
   const activeDeckRef = useRef<Deck | 'all'>(activeDeck);
   activeDeckRef.current = activeDeck;
+  const themeRef = useRef<'blueprint' | 'dark'>(theme);
+  themeRef.current = theme;
+  const simRunningRef = useRef<boolean>(trafficSim.running);
+  simRunningRef.current = trafficSim.running;
+  const needsRenderRef = useRef<boolean>(true);
+  const overlayDirtyRef = useRef<boolean>(true);
+  const lastOverlaySigRef = useRef<string>('');
+  const overlayNodesRef = useRef<
+    Map<
+      string,
+      {
+        g: SVGGElement;
+        line: SVGPolylineElement | null;
+        dot: SVGCircleElement | null;
+        pill: SVGGElement | null;
+      }
+    >
+  >(new Map());
+  const rimNodesRef = useRef<Map<string, SVGTextElement>>(new Map());
+  const pinCageRef = useRef<THREE.Object3D | null>(null);
+  const lastPedInteriorRef = useRef<Uint8Array>(new Uint8Array(0));
+  const lastPedThemeRef = useRef<'blueprint' | 'dark'>(theme);
   const explodeDecksRef = useRef<number>(explodeDecks);
   explodeDecksRef.current = explodeDecks;
   const explodeLanesRef = useRef<number>(explodeLanes);
@@ -333,6 +357,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     controls.zoomSpeed = 1.2;
     controls.panSpeed = 0.8;
     controls.dynamicDampingFactor = 0.12;
+    controls.addEventListener('change', () => {
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
+    });
     controlsRef.current = controls;
 
     // Clean technical lighting: subtle ambient + camera-mounted headlamp so front-facing
@@ -393,6 +421,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       camera.left = (-frustum * asp) / 2;
       camera.right = (frustum * asp) / 2;
       camera.top = frustum / 2;
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
       camera.bottom = -frustum / 2;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -435,19 +465,26 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const grp = contentGroupRef.current;
       if (!svg || !grp) return;
 
+      // Skip all SVG overlay math & DOM writes when camera, wheel rotation, size, and scope are unchanged
+      const sig = `${w}x${h}|${camera.zoom.toFixed(4)}|${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)}|${camera.quaternion.x.toFixed(4)},${camera.quaternion.y.toFixed(4)},${camera.quaternion.z.toFixed(4)},${camera.quaternion.w.toFixed(4)}|${grp.rotation.y.toFixed(4)}|${balloonScopeRef.current}|${spinSectorRef.current}|${selectedIdRef.current ?? ''}|${labelModeRef.current}`;
+      if (!overlayDirtyRef.current && sig === lastOverlaySigRef.current) return;
+      lastOverlaySigRef.current = sig;
+      overlayDirtyRef.current = false;
+
       grp.updateMatrixWorld(true);
 
-      // Update minimal 3D rim orientation markers (culled when off-screen)
+      // Update minimal 3D rim orientation markers using cached DOM refs (0 querySelector calls)
+      const rimNodes = rimNodesRef.current;
       for (const rm of rimMarkersRef.current) {
-        const el = svg.querySelector<SVGTextElement>(`text[data-rim-id="${CSS.escape(rm.id)}"]`);
+        const el = rimNodes.get(rm.id);
         if (!el) continue;
         tmpVec.copy(rm.localPos).applyMatrix4(grp.matrixWorld).project(camera);
         const rx = (tmpVec.x * 0.5 + 0.5) * w;
         const ry = (-tmpVec.y * 0.5 + 0.5) * h;
         if (rx < -24 || rx > w + 24 || ry < -16 || ry > h + 16) {
-          el.style.display = 'none';
+          if (el.style.display !== 'none') el.style.display = 'none';
         } else {
-          el.style.display = '';
+          if (el.style.display !== '') el.style.display = '';
           el.setAttribute('x', rx.toFixed(1));
           el.setAttribute('y', ry.toFixed(1));
         }
@@ -457,16 +494,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       if (labelModeRef.current !== 'balloons' || anchors.length === 0) return;
 
       const margin = 16;
+      const overlayNodes = overlayNodesRef.current;
       const visible: Array<{ anchor: LabelAnchor3D; ax: number; ay: number }> = [];
 
       for (const a of anchors) {
+        const cached = overlayNodes.get(a.id);
+        if (!cached) continue;
         tmpVec.copy(a.localPos).applyMatrix4(grp.matrixWorld).project(camera);
         const ax = (tmpVec.x * 0.5 + 0.5) * w;
         const ay = (-tmpVec.y * 0.5 + 0.5) * h;
-        const g = svg.querySelector<SVGGElement>(`g[data-anchor-id="${CSS.escape(a.id)}"]`);
-        if (!g) continue;
 
-        // Cull anchors outside the visible viewport or outside the chosen balloon scope
         const scope = balloonScopeRef.current;
         const isSelected = a.id === selectedIdRef.current;
         const inScope =
@@ -476,9 +513,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             sectorRingDistance(a.sector, Math.round(spinSectorRef.current)) <= 3);
 
         if (!inScope || ax < -margin || ax > w + margin || ay < -margin || ay > h + margin) {
-          g.style.display = 'none';
+          if (cached.g.style.display !== 'none') cached.g.style.display = 'none';
         } else {
-          g.style.display = '';
+          if (cached.g.style.display !== '') cached.g.style.display = '';
           visible.push({ anchor: a, ax, ay });
         }
       }
@@ -505,8 +542,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         side: 'left' | 'right'
       ) => {
         list.forEach((p, idx) => {
-          const g = svg.querySelector<SVGGElement>(`g[data-anchor-id="${CSS.escape(p.anchor.id)}"]`);
-          if (!g) return;
+          const cached = overlayNodes.get(p.anchor.id);
+          if (!cached) return;
           const by = ys[idx];
           const pillW = p.anchor.pillW;
           const padX = 8;
@@ -514,21 +551,18 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           const stickEndX = side === 'left' ? pillLeft + pillW : pillLeft;
           const elbowX = side === 'left' ? stickEndX + 10 : stickEndX - 10;
 
-          const line = g.querySelector<SVGPolylineElement>('polyline');
-          if (line) {
-            line.setAttribute(
+          if (cached.line) {
+            cached.line.setAttribute(
               'points',
               `${p.ax.toFixed(1)},${p.ay.toFixed(1)} ${elbowX.toFixed(1)},${by.toFixed(1)} ${stickEndX.toFixed(1)},${by.toFixed(1)}`
             );
           }
-          const dot = g.querySelector<SVGCircleElement>('circle');
-          if (dot) {
-            dot.setAttribute('cx', p.ax.toFixed(1));
-            dot.setAttribute('cy', p.ay.toFixed(1));
+          if (cached.dot) {
+            cached.dot.setAttribute('cx', p.ax.toFixed(1));
+            cached.dot.setAttribute('cy', p.ay.toFixed(1));
           }
-          const pillGroup = g.querySelector<SVGGElement>('g[data-pill]');
-          if (pillGroup) {
-            pillGroup.setAttribute(
+          if (cached.pill) {
+            cached.pill.setAttribute(
               'transform',
               `translate(${pillLeft.toFixed(1)}, ${(by - OVERLAY_PILL_H / 2).toFixed(1)})`
             );
@@ -544,6 +578,14 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const simUp = new THREE.Vector3(0, 1, 0);
     const simRadial = new THREE.Vector3();
     const simTangent = new THREE.Vector3();
+    const tramCutQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 0, 1),
+      Math.PI / 2
+    );
+    const extColDark = new THREE.Color(0xfbbf24);
+    const extColLight = new THREE.Color(0xd97706);
+    const intColDark = new THREE.Color(0x38bdf8);
+    const intColLight = new THREE.Color(0x0284c7);
 
     const updateSimMeshes = () => {
       const sim = sharedSimRef.current;
@@ -552,20 +594,29 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
       const curMode = modeRef.current;
       const curDeck = activeDeckRef.current;
+      const curTheme = themeRef.current;
       const exD = explodeDecksRef.current;
       const exL = explodeLanesRef.current;
       const exS = explodeSectorsRef.current;
       const sectorRad = (2 * Math.PI) / SECTORS_COUNT;
+
+      const extCol = curTheme === 'dark' ? extColDark : extColLight;
+      const intCol = curTheme === 'dark' ? intColDark : intColLight;
+      const themeFlipped = lastPedThemeRef.current !== curTheme;
+      if (lastPedInteriorRef.current.length !== sim.pedestrians.length) {
+        lastPedInteriorRef.current = new Uint8Array(sim.pedestrians.length);
+        lastPedInteriorRef.current.fill(255); // force initial sync
+      }
+      const lastInt = lastPedInteriorRef.current;
 
       if (curMode === 'ring') {
         const explodeStep = exD * 2.2;
         const laneExplodeStep = exL * 1.45;
         const sectorExplodeR = exS * 4.5;
 
-        // 1. Update Pedestrian InstancedMesh (Full Ring) + in-place interior/exterior color update
+        // 1. Update Pedestrian InstancedMesh (Full Ring) — upload instanceColor ONLY when changed
         if (pedMesh) {
-          const extCol = new THREE.Color(theme === 'dark' ? 0xfbbf24 : 0xd97706);
-          const intCol = new THREE.Color(theme === 'dark' ? 0x38bdf8 : 0x0284c7);
+          let colorDirty = false;
           for (let i = 0; i < sim.pedestrians.length; i++) {
             const ped = sim.pedestrians[i];
             const pt = sim.getPedestrianPoint(ped);
@@ -588,10 +639,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
             simDummy.updateMatrix();
             pedMesh.setMatrixAt(i, simDummy.matrix);
-            pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
+            const flag = ped.isInterior ? 1 : 0;
+            if (themeFlipped || lastInt[i] !== flag) {
+              lastInt[i] = flag;
+              pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
+              colorDirty = true;
+            }
           }
           pedMesh.instanceMatrix.needsUpdate = true;
-          if (pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
+          if (colorDirty && pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
+          lastPedThemeRef.current = curTheme;
         }
 
         // 2. Update Articulated 2-Car Trams (D1 passenger/cargo + D4 Secondary Tram)
@@ -627,7 +684,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           tramMesh.instanceMatrix.needsUpdate = true;
         }
 
-        // 3. Update Spoke Elevator Cars gliding between Transfer Ring <-> D3 Terminal <-> D1 Terminal
+        // 3. Update Spoke Elevator Cars
         if (elevMesh) {
           const rStart = TRANSFER_R + 0.5;
           const rEnd = RING_R_OUTER - DECK_THICK * 0.4 + sectorExplodeR;
@@ -666,8 +723,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         };
 
         if (pedMesh) {
-          const extCol = new THREE.Color(theme === 'dark' ? 0xfbbf24 : 0xd97706);
-          const intCol = new THREE.Color(theme === 'dark' ? 0x38bdf8 : 0x0284c7);
+          let colorDirty = false;
           for (let i = 0; i < sim.pedestrians.length; i++) {
             const ped = sim.pedestrians[i];
             const pt = sim.getPedestrianPoint(ped);
@@ -684,10 +740,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
             simDummy.updateMatrix();
             pedMesh.setMatrixAt(i, simDummy.matrix);
-            pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
+            const flag = ped.isInterior ? 1 : 0;
+            if (themeFlipped || lastInt[i] !== flag) {
+              lastInt[i] = flag;
+              pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
+              colorDirty = true;
+            }
           }
           pedMesh.instanceMatrix.needsUpdate = true;
-          if (pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
+          if (colorDirty && pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
+          lastPedThemeRef.current = curTheme;
         }
 
         if (tramMesh) {
@@ -706,7 +768,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 const lane = tram.lane + tram.laneOffset;
                 const cy = (tram.deck - 1) * (deckH + explodeY) + deckH * 0.3;
                 simDummy.position.set(cx, cy, -totalZ / 2 + (lane + 0.5) * lanePitch);
-                simDummy.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+                simDummy.quaternion.copy(tramCutQuat);
                 simDummy.scale.set(1, 1, 1);
               }
               simDummy.updateMatrix();
@@ -720,9 +782,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
-      updateSimMeshes();
       controls.update();
-      renderer.render(scene, camera);
+      if (!simRunningRef.current && !needsRenderRef.current && !overlayDirtyRef.current) {
+        return;
+      }
+      if (simRunningRef.current || needsRenderRef.current) {
+        updateSimMeshes();
+        renderer.render(scene, camera);
+        needsRenderRef.current = false;
+      }
       syncOverlay();
     };
     animate();
@@ -765,6 +833,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     cam.updateProjectionMatrix();
     ctrls.target.set(0, targetY, 0);
     ctrls.update();
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
   }, [presetTick, mode]);
 
   // Smoothly shift camera target vertically when adjusting Elevation (without resetting zoom/angle)
@@ -782,10 +852,47 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       ctrls.target.y += deltaY;
       ctrls.update();
       prevTargetYRef.current = camTargetY;
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
     }
   }, [camTargetY, mode]);
 
-  // Lightweight wheel-spin rotation (updates instantly at 60fps without rebuilding 3D geometry)
+  // Rebuild cached overlay DOM lookup maps whenever SVG overlay items or label mode change
+  useEffect(() => {
+    const svg = overlaySvgRef.current;
+    const oMap = new Map<
+      string,
+      {
+        g: SVGGElement;
+        line: SVGPolylineElement | null;
+        dot: SVGCircleElement | null;
+        pill: SVGGElement | null;
+      }
+    >();
+    const rMap = new Map<string, SVGTextElement>();
+    if (svg) {
+      svg.querySelectorAll<SVGGElement>('g[data-anchor-id]').forEach((g) => {
+        const id = g.getAttribute('data-anchor-id');
+        if (!id) return;
+        oMap.set(id, {
+          g,
+          line: g.querySelector<SVGPolylineElement>('polyline'),
+          dot: g.querySelector<SVGCircleElement>('circle'),
+          pill: g.querySelector<SVGGElement>('g[data-pill]'),
+        });
+      });
+      svg.querySelectorAll<SVGTextElement>('text[data-rim-id]').forEach((el) => {
+        const id = el.getAttribute('data-rim-id');
+        if (id) rMap.set(id, el);
+      });
+    }
+    overlayNodesRef.current = oMap;
+    rimNodesRef.current = rMap;
+    overlayDirtyRef.current = true;
+    needsRenderRef.current = true;
+  }, [overlayItems, rimMarkers, labelMode, selectedLocationId, hoveredBalloonId, balloonScope]);
+
+  // Lightweight wheel-spin rotation + pinned-sector cage update (zero 3D geometry rebuild in Full Ring mode!)
   useEffect(() => {
     const group = contentGroupRef.current;
     if (!group) return;
@@ -794,10 +901,29 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const wheelSpinRad = (spinSector - 0.5) * sectorRad;
       group.rotation.order = 'XYZ';
       group.rotation.set(Math.PI + Math.PI / 2, wheelSpinRad, 0);
+
+      if (pinCageRef.current) {
+        pinCageRef.current.rotation.y = -(pinnedSector - 1) * sectorRad;
+      }
+      // Keep STELLAR (A) / BOOM (F) rim markers anchored at pinnedSector without rebuilding scene
+      const pinA = Math.PI / 2 - (pinnedSector - 0.5) * sectorRad;
+      const rSide = RING_R_OUTER + explodeSectorsRef.current * 4.5 + 0.5;
+      for (const rm of rimMarkersRef.current) {
+        if (rm.id === 'side-stellar') {
+          rm.localPos.set(Math.cos(pinA) * rSide, RING_WIDTH / 2 + 1.6, -Math.sin(pinA) * rSide);
+        } else if (rm.id === 'side-boom') {
+          rm.localPos.set(Math.cos(pinA) * rSide, -RING_WIDTH / 2 - 1.6, -Math.sin(pinA) * rSide);
+        }
+      }
     } else {
       group.rotation.set(0, 0, 0);
     }
-  }, [mode, spinSector]);
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
+  }, [mode, spinSector, pinnedSector]);
+
+  // Only trigger a full 3D rebuild on pinnedSector change when in Cutaway mode (Full Ring rotates in-place)
+  const cutawaySectorKey = mode === 'cutaway' ? pinnedSector : 0;
 
   // Rebuild 3D geometry when locations, deck filter, mode, explode, selection, or theme changes
   useEffect(() => {
@@ -1149,8 +1275,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           });
         }
 
-        // STELLAR (A) / BOOM (F) side markers anchored at the pinned sector
-        const pinA = Math.PI / 2 - (pinnedSector - 0.5) * sectorRad;
+        // STELLAR (A) / BOOM (F) side markers anchored at the pinned sector (updated in-place by spin effect)
+        const pinA = Math.PI / 2 - (pinnedSectorRef.current - 0.5) * sectorRad;
         const rSide = RING_R_OUTER + sectorExplodeR + 0.5;
         nextRimMarkers.push({
           id: 'side-stellar',
@@ -1174,10 +1300,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         });
       }
 
-      // Pinned sector highlight cage (never rebuilds on mouse hover)
+      // Pinned sector highlight cage built at Sector 1 and rotated in-place (zero rebuild on sector click!)
       {
-        const a0 = Math.PI / 2 - pinnedSector * sectorRad;
-        const a1 = Math.PI / 2 - (pinnedSector - 1) * sectorRad;
+        const a0 = Math.PI / 2 - sectorRad;
+        const a1 = Math.PI / 2;
         const rOuter = RING_R_OUTER + 0.15;
         const rInner = RING_R_OUTER - 4 * DECK_THICK - 3 * explodeStep - 0.15;
         const geo = createRingBlockGeometry(
@@ -1196,6 +1322,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             opacity: hasSelection ? 0.26 : 0.65,
           })
         );
+        cage.rotation.y = -(pinnedSectorRef.current - 1) * sectorRad;
+        pinCageRef.current = cage;
         group.add(cage);
       }
 
@@ -3322,10 +3450,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     rimMarkersRef.current = nextRimMarkers;
     setOverlayItems(nextAnchors);
     setRimMarkers(nextRimMarkers);
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
   }, [
     locations,
     activeDeck,
-    pinnedSector,
+    cutawaySectorKey,
     selectedLocationId,
     mode,
     explodeDecks,

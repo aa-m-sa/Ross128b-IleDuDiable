@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AlertTriangle, GitBranch, MapPin, Plus, Trash2 } from 'lucide-react';
 import {
   DECKS,
@@ -36,7 +36,7 @@ interface InspectorPanelProps {
   onSelectLocation: (id: string) => void;
 }
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
   location,
   locations,
   warnings,
@@ -47,17 +47,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCreateMarker,
   onSelectLocation,
 }) => {
-  const relevantWarnings = location
-    ? warnings.filter((w) => w.locationIds.includes(location.id))
-    : warnings;
+  const relevantWarnings = useMemo(
+    () => (location ? warnings.filter((w) => w.locationIds.includes(location.id)) : warnings),
+    [location, warnings]
+  );
   const isMarker = location != null && (location.type === 'marker' || location.layer === 'marker');
-  const intersectingArteries = location ? getIntersectingArteries(location, locations) : [];
+  const intersectingArteries = useMemo(
+    () => (location ? getIntersectingArteries(location, locations) : []),
+    [location, locations]
+  );
   const locationConnections = location
     ? connectivityAudit.connectionsByLocationId.get(location.id) ?? []
     : [];
   const isIsolated = location != null && connectivityAudit.isolatedIds.has(location.id);
-  const locById = new Map(locations.map((l) => [l.id, l]));
-  const isolatedLocations = locations.filter((l) => connectivityAudit.isolatedIds.has(l.id));
+  const locById = useMemo(() => new Map(locations.map((l) => [l.id, l])), [locations]);
+  const isolatedLocations = useMemo(
+    () => locations.filter((l) => connectivityAudit.isolatedIds.has(l.id)),
+    [locations, connectivityAudit]
+  );
 
   const formatTransitMode = (mode: 'open' | 'tunnel' | 'underpass') => {
     if (mode === 'tunnel') return 'through-tunnel (direct access)';
@@ -517,3 +524,5 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     </aside>
   );
 };
+
+export const InspectorPanel = React.memo(InspectorPanelInner);

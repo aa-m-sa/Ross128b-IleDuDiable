@@ -174,34 +174,59 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
       return Math.abs(d);
     };
 
+    const pedVis = new Uint8Array(pedEls.length);
+    const pedInt = new Uint8Array(pedEls.length);
+    for (let i = 0; i < pedEls.length; i++) {
+      pedVis[i] = 2;
+      pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
+    }
+    const tramVis = new Uint8Array(tramEls.length).fill(2);
+    const elevVis = new Uint8Array(elevEls.length).fill(2);
+
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
         if (sectorDist(pt.sector) > 0.55) {
-          el.setAttribute('visibility', 'hidden');
+          if (pedVis[i] !== 0) {
+            pedVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const px = (pt.lane + 0.5) * CELL_W;
         const py = (4 - pt.deck + (1 - pt.deckFrac)) * CELL_H;
-        el.setAttribute('visibility', 'visible');
+        if (pedVis[i] !== 1) {
+          pedVis[i] = 1;
+          el.setAttribute('visibility', 'visible');
+        }
         el.setAttribute('cx', px.toFixed(1));
         el.setAttribute('cy', py.toFixed(1));
-        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-        el.setAttribute('r', ped.isInterior ? '2.9' : '2.5');
+        const flag = ped.isInterior ? 1 : 0;
+        if (pedInt[i] !== flag) {
+          pedInt[i] = flag;
+          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+          el.setAttribute('r', ped.isInterior ? '2.9' : '2.5');
+        }
       }
 
       for (let i = 0; i < tramEls.length && i < sim.trams.length; i++) {
         const tram = sim.trams[i];
         const el = tramEls[i];
         if (sectorDist(tram.sector) > 0.55) {
-          el.setAttribute('visibility', 'hidden');
+          if (tramVis[i] !== 0) {
+            tramVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const tx = (tram.lane + 0.5 + tram.laneOffset * 1.4) * CELL_W;
         const ty = (4 - tram.deck + 0.74) * CELL_H;
-        el.setAttribute('visibility', 'visible');
+        if (tramVis[i] !== 1) {
+          tramVis[i] = 1;
+          el.setAttribute('visibility', 'visible');
+        }
         el.setAttribute('x', (tx - 4.5).toFixed(1));
         el.setAttribute('y', (ty - 3.25).toFixed(1));
       }
@@ -210,13 +235,19 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
         const ev = sim.spokeElevators[i];
         const el = elevEls[i];
         if (!spoke || ev.spokeAngleDeg !== spoke.angleDeg || ev.radialT < 0.68) {
-          el.setAttribute('visibility', 'hidden');
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const deckFloat = Math.max(1, Math.min(4.2, 1 + ((1 - ev.radialT) / 0.28) * 3));
         const ex = 3 * CELL_W + ev.sideOffset * 32;
         const ey = (4 - deckFloat + 0.5) * CELL_H;
-        el.setAttribute('visibility', 'visible');
+        if (elevVis[i] !== 1) {
+          elevVis[i] = 1;
+          el.setAttribute('visibility', 'visible');
+        }
         el.setAttribute('x', (ex - 4).toFixed(1));
         el.setAttribute('y', (ey - 5).toFixed(1));
       }

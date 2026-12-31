@@ -163,6 +163,9 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
       return c;
     });
 
+    const pedInt = new Uint8Array(pedEls.length);
+    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
+
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
@@ -172,8 +175,12 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
         const el = pedEls[i];
         el.setAttribute('cx', (Math.sin(a) * r).toFixed(1));
         el.setAttribute('cy', (-Math.cos(a) * r).toFixed(1));
-        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-        el.setAttribute('r', ped.isInterior ? '1.7' : '1.45');
+        const flag = ped.isInterior ? 1 : 0;
+        if (pedInt[i] !== flag) {
+          pedInt[i] = flag;
+          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+          el.setAttribute('r', ped.isInterior ? '1.7' : '1.45');
+        }
       }
 
       let tIdx = 0;

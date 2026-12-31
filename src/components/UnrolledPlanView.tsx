@@ -292,24 +292,43 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
       return null;
     };
 
+    const pedVis = new Uint8Array(pedEls.length).fill(2);
+    const pedInt = new Uint8Array(pedEls.length);
+    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
+    const tramVis = new Uint8Array(tramEls.length).fill(2);
+    const elevVis = new Uint8Array(elevEls.length).fill(2);
+
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
         if (activeDeck !== 'all' && Math.round(pt.deck) !== activeDeck) {
-          el.setAttribute('visibility', 'hidden');
+          if (pedVis[i] !== 0) {
+            pedVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const pos = mapPoint(pt.sector, pt.lane);
         if (!pos) {
-          el.setAttribute('visibility', 'hidden');
+          if (pedVis[i] !== 0) {
+            pedVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
         } else {
-          el.setAttribute('visibility', 'visible');
+          if (pedVis[i] !== 1) {
+            pedVis[i] = 1;
+            el.setAttribute('visibility', 'visible');
+          }
           el.setAttribute('cx', pos[0].toFixed(1));
           el.setAttribute('cy', pos[1].toFixed(1));
-          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-          el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
+          const flag = ped.isInterior ? 1 : 0;
+          if (pedInt[i] !== flag) {
+            pedInt[i] = flag;
+            el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+            el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
+          }
         }
       }
 
@@ -317,10 +336,14 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
       for (const tram of sim.trams) {
         const showThisTram = showArteries && (activeDeck === 'all' || activeDeck === tram.deck);
         for (const carOff of [-0.14, 0.14]) {
-          const el = tramEls[tIdx++];
+          const curIdx = tIdx++;
+          const el = tramEls[curIdx];
           if (!el) continue;
           if (!showThisTram) {
-            el.setAttribute('visibility', 'hidden');
+            if (tramVis[curIdx] !== 0) {
+              tramVis[curIdx] = 0;
+              el.setAttribute('visibility', 'hidden');
+            }
             continue;
           }
           const sCar =
@@ -329,9 +352,15 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
               : ((tram.sector + carOff * tram.dir - 1 + 48) % 48) + 1;
           const pos = mapPoint(sCar, tram.lane + tram.laneOffset);
           if (!pos) {
-            el.setAttribute('visibility', 'hidden');
+            if (tramVis[curIdx] !== 0) {
+              tramVis[curIdx] = 0;
+              el.setAttribute('visibility', 'hidden');
+            }
           } else {
-            el.setAttribute('visibility', 'visible');
+            if (tramVis[curIdx] !== 1) {
+              tramVis[curIdx] = 1;
+              el.setAttribute('visibility', 'visible');
+            }
             el.setAttribute('x', (pos[0] - 4).toFixed(1));
             el.setAttribute('y', (pos[1] - 1.9).toFixed(1));
           }
@@ -342,21 +371,32 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
         const ev = sim.spokeElevators[i];
         const el = elevEls[i];
         const sp = SPOKES.find((s) => s.angleDeg === ev.spokeAngleDeg);
-        if (!sp || ev.radialT < 0.72) {
-          el.setAttribute('visibility', 'hidden');
+        if (!sp || ev.radialT < 0.7) {
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
-        // Map radialT (0.76..1.0) onto Deck 4..1 so it highlights on the deck the car is passing through
-        const carDeck = Math.max(1, Math.min(4, Math.round(1 + ((1 - ev.radialT) / 0.16) * 2)));
+        const carDeck = Math.max(1, Math.min(4, Math.round(1 + ((1 - ev.radialT) / 0.28) * 3)));
         if (activeDeck !== 'all' && carDeck !== activeDeck) {
-          el.setAttribute('visibility', 'hidden');
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const pos = mapPoint(sp.progradeSector - 0.5, 2.5 + ev.sideOffset * 0.8);
         if (!pos) {
-          el.setAttribute('visibility', 'hidden');
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
         } else {
-          el.setAttribute('visibility', 'visible');
+          if (elevVis[i] !== 1) {
+            elevVis[i] = 1;
+            el.setAttribute('visibility', 'visible');
+          }
           el.setAttribute('x', (pos[0] - 2.75).toFixed(1));
           el.setAttribute('y', (pos[1] - 2.75).toFixed(1));
         }
@@ -1033,12 +1073,62 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 });
               })}
 
-              {/* Auto-planned Walking Connections (alleys, direct passages, vertical lifts) */}
-              {showConnections && (
-                <g className="svg-connections-layer" pointerEvents="none">
-                  {connections
-                    .filter((c) => activeDeck === 'all' || c.deck === activeDeck)
-                    .map((conn) => {
+              {/* Auto-planned Walking Connections (direct doorways batched into 4 SVG <path>s instead of ~1,800 nodes) */}
+              {showConnections && (() => {
+                const deckConns = connections.filter((c) => activeDeck === 'all' || c.deck === activeDeck);
+                const directNormalSegs: string[] = [];
+                const directActiveSegs: string[] = [];
+                const nonDirect: WalkingConnection[] = [];
+
+                for (const conn of deckConns) {
+                  if (conn.kind === 'direct' && conn.path.length === 2) {
+                    const [a, b] = conn.path;
+                    if (
+                      a.sector < strip.start ||
+                      a.sector > strip.end ||
+                      b.sector < strip.start ||
+                      b.sector > strip.end ||
+                      Math.abs(a.sector - b.sector) > 1
+                    ) {
+                      continue;
+                    }
+                    const ax = (a.sector - strip.start + 0.5) * cellW;
+                    const ay = (a.laneIdx + 0.5) * CELL_H;
+                    const bx = (b.sector - strip.start + 0.5) * cellW;
+                    const by = (b.laneIdx + 0.5) * CELL_H;
+                    const mx = (ax + bx) / 2;
+                    const my = (ay + by) / 2;
+                    const dx = (bx - ax) * 0.24;
+                    const dy = (by - ay) * 0.24;
+                    const seg = `M${(mx - dx).toFixed(1)},${(my - dy).toFixed(1)}L${(mx + dx).toFixed(1)},${(my + dy).toFixed(1)}`;
+                    const isRelated =
+                      selectedLocationId != null &&
+                      (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
+                    if (isRelated) directActiveSegs.push(seg);
+                    else directNormalSegs.push(seg);
+                  } else {
+                    nonDirect.push(conn);
+                  }
+                }
+
+                const dNormal = directNormalSegs.join('');
+                const dActive = directActiveSegs.join('');
+
+                return (
+                  <g className="svg-connections-layer" pointerEvents="none">
+                    {dNormal && (
+                      <>
+                        <path d={dNormal} fill="none" stroke="var(--bg-canvas)" strokeWidth={4.2} strokeLinecap="round" />
+                        <path d={dNormal} fill="none" stroke="#0d9488" strokeWidth={1.4} strokeLinecap="round" />
+                      </>
+                    )}
+                    {dActive && (
+                      <>
+                        <path d={dActive} fill="none" stroke="var(--bg-canvas)" strokeWidth={4.6} strokeLinecap="round" />
+                        <path d={dActive} fill="none" stroke="#f59e0b" strokeWidth={2.3} strokeLinecap="round" />
+                      </>
+                    )}
+                    {nonDirect.map((conn) => {
                       const isRelated =
                         selectedLocationId != null &&
                         (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
@@ -1055,59 +1145,14 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                               cy={cy}
                               r={4.5}
                               fill="var(--bg-canvas)"
-                              stroke={isRelated ? 'var(--accent)' : '#0d9488'}
-                              strokeWidth={isRelated ? 1.6 : 1.1}
+                              stroke={isRelated ? '#f59e0b' : '#0d9488'}
+                              strokeWidth={isRelated ? 1.8 : 1.1}
                             />
                             <circle
                               cx={cx}
                               cy={cy}
                               r={1.6}
-                              fill={isRelated ? 'var(--accent)' : '#0d9488'}
-                            />
-                            <title>{conn.label}</title>
-                          </g>
-                        );
-                      }
-
-                      if (conn.kind === 'direct' && conn.path.length === 2) {
-                        const [a, b] = conn.path;
-                        if (
-                          a.sector < strip.start ||
-                          a.sector > strip.end ||
-                          b.sector < strip.start ||
-                          b.sector > strip.end ||
-                          Math.abs(a.sector - b.sector) > 1
-                        ) {
-                          return null;
-                        }
-                        const ax = (a.sector - strip.start + 0.5) * cellW;
-                        const ay = (a.laneIdx + 0.5) * CELL_H;
-                        const bx = (b.sector - strip.start + 0.5) * cellW;
-                        const by = (b.laneIdx + 0.5) * CELL_H;
-                        // Short doorway / skybridge straddling the shared wall
-                        const mx = (ax + bx) / 2;
-                        const my = (ay + by) / 2;
-                        const dx = (bx - ax) * 0.24;
-                        const dy = (by - ay) * 0.24;
-                        return (
-                          <g key={`c2d-${conn.id}`}>
-                            <line
-                              x1={mx - dx}
-                              y1={my - dy}
-                              x2={mx + dx}
-                              y2={my + dy}
-                              stroke="var(--bg-canvas)"
-                              strokeWidth={4.2}
-                              strokeLinecap="round"
-                            />
-                            <line
-                              x1={mx - dx}
-                              y1={my - dy}
-                              x2={mx + dx}
-                              y2={my + dy}
-                              stroke={isRelated ? 'var(--accent)' : '#0d9488'}
-                              strokeWidth={isRelated ? 2.2 : 1.4}
-                              strokeLinecap="round"
+                              fill={isRelated ? '#f59e0b' : '#0d9488'}
                             />
                             <title>{conn.label}</title>
                           </g>
@@ -1154,7 +1199,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                                 y1={y1}
                                 x2={x2}
                                 y2={y2}
-                                stroke={isRelated ? 'var(--accent)' : '#0d9488'}
+                                stroke={isRelated ? '#f59e0b' : '#0d9488'}
                                 strokeWidth={isRelated ? 2.4 : 1.6}
                                 strokeDasharray="3 2"
                                 strokeLinecap="round"
@@ -1165,8 +1210,9 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                         </g>
                       );
                     })}
-                </g>
-              )}
+                  </g>
+                );
+              })()}
 
               {/* POI Markers (rendered on top of structures & arteries) */}
               {(() => {

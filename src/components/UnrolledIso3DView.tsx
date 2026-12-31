@@ -180,6 +180,13 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
 
     const tramTiltDeg = (-Math.atan2(STEP_UY, STEP_U) * 180) / Math.PI;
 
+    const pedVis = new Uint8Array(pedEls.length).fill(2);
+    const pedInt = new Uint8Array(pedEls.length);
+    const pedFoc = new Uint8Array(pedEls.length).fill(2);
+    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
+    const tramVis = new Uint8Array(tramEls.length).fill(2);
+    const elevVis = new Uint8Array(elevEls.length).fill(2);
+
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
@@ -187,26 +194,43 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
         const el = pedEls[i];
         const u = sectorToU(pt.sector);
         if (u === null) {
-          el.setAttribute('visibility', 'hidden');
+          if (pedVis[i] !== 0) {
+            pedVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const [px, py] = project(u, pt.lane + 0.5, pt.deck - 1, pt.deckFrac * 4 + 1.5);
-        const onFocused = Math.round(pt.deck) === focusedDeck;
-        el.setAttribute('visibility', 'visible');
+        const onFocused = Math.round(pt.deck) === focusedDeck ? 1 : 0;
+        if (pedVis[i] !== 1) {
+          pedVis[i] = 1;
+          el.setAttribute('visibility', 'visible');
+        }
         el.setAttribute('cx', px.toFixed(1));
         el.setAttribute('cy', py.toFixed(1));
-        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-        el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
-        el.setAttribute('opacity', onFocused ? '0.95' : '0.24');
+        const intFlag = ped.isInterior ? 1 : 0;
+        if (pedInt[i] !== intFlag) {
+          pedInt[i] = intFlag;
+          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+          el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
+        }
+        if (pedFoc[i] !== onFocused) {
+          pedFoc[i] = onFocused;
+          el.setAttribute('opacity', onFocused ? '0.95' : '0.24');
+        }
       }
 
       let tIdx = 0;
       for (const tram of sim.trams) {
         for (const carOff of [-0.14, 0.14]) {
-          const el = tramEls[tIdx++];
+          const curIdx = tIdx++;
+          const el = tramEls[curIdx];
           if (!el) continue;
           if (!showArteries) {
-            el.setAttribute('visibility', 'hidden');
+            if (tramVis[curIdx] !== 0) {
+              tramVis[curIdx] = 0;
+              el.setAttribute('visibility', 'hidden');
+            }
             continue;
           }
           const sCar =
@@ -215,12 +239,18 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
               : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
           const u = sectorToU(sCar);
           if (u === null) {
-            el.setAttribute('visibility', 'hidden');
+            if (tramVis[curIdx] !== 0) {
+              tramVis[curIdx] = 0;
+              el.setAttribute('visibility', 'hidden');
+            }
             continue;
           }
           const [tx, ty] = project(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
-          el.setAttribute('visibility', 'visible');
-          el.setAttribute('opacity', focusedDeck === tram.deck ? '1' : '0.32');
+          if (tramVis[curIdx] !== 1) {
+            tramVis[curIdx] = 1;
+            el.setAttribute('visibility', 'visible');
+            el.setAttribute('opacity', focusedDeck === tram.deck ? '1' : '0.32');
+          }
           el.setAttribute(
             'transform',
             `translate(${tx.toFixed(1)},${ty.toFixed(1)}) rotate(${tramTiltDeg.toFixed(1)}) translate(-4,-1.8)`
@@ -232,19 +262,27 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
         const ev = sim.spokeElevators[i];
         const el = elevEls[i];
         const sp = SPOKES.find((s) => s.angleDeg === ev.spokeAngleDeg);
-        if (!sp || ev.radialT < 0.7) {
-          el.setAttribute('visibility', 'hidden');
+        if (!sp || ev.radialT < 0.68) {
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
         const idx = sectorToIdx.get(sp.progradeSector);
         if (idx === undefined) {
-          el.setAttribute('visibility', 'hidden');
+          if (elevVis[i] !== 0) {
+            elevVis[i] = 0;
+            el.setAttribute('visibility', 'hidden');
+          }
           continue;
         }
-        // Smooth vertical travel along the spoke shaft across D1 (radialT=1.0) -> D3 (0.84) -> D4 (0.76)
-        const deckIdxFloat = Math.max(0, Math.min(3.5, ((1 - ev.radialT) / 0.16) * 2));
+        const deckIdxFloat = Math.max(0, Math.min(3.5, ((1 - ev.radialT) / 0.28) * 3));
         const [ex, ey] = project(idx, 2.5 + ev.sideOffset * 0.7, deckIdxFloat, 3);
-        el.setAttribute('visibility', 'visible');
+        if (elevVis[i] !== 1) {
+          elevVis[i] = 1;
+          el.setAttribute('visibility', 'visible');
+        }
         el.setAttribute('x', (ex - 2.75).toFixed(1));
         el.setAttribute('y', (ey - 2.75).toFixed(1));
       }

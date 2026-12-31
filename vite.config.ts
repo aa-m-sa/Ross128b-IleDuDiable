@@ -144,6 +144,16 @@ function csvSyncPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), csvSyncPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+          react: ['react', 'react-dom'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     open: false,
