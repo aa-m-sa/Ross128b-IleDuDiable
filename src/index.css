@@ -205,22 +205,36 @@ textarea {
 /* Main Workspace */
 .workspace-body {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  width: 100%;
+  max-width: 100vw;
   overflow: hidden;
 }
 
 .workspace-body.has-index {
-  grid-template-columns: 224px 1fr;
+  grid-template-columns: 216px minmax(0, 1fr);
 }
 
 .workspace-body.has-inspector {
-  grid-template-columns: 1fr 296px;
+  grid-template-columns: minmax(0, 1fr) 288px;
 }
 
 .workspace-body.has-index.has-inspector {
-  grid-template-columns: 224px 1fr 296px;
+  grid-template-columns: 216px minmax(0, 1fr) 288px;
+}
+
+@media (max-width: 1360px) {
+  .workspace-body.has-index {
+    grid-template-columns: 192px minmax(0, 1fr);
+  }
+  .workspace-body.has-inspector {
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+  .workspace-body.has-index.has-inspector {
+    grid-template-columns: 192px minmax(0, 1fr) 260px;
+  }
 }
 
 /* Compact Persistent Location Index Sidebar */
@@ -229,6 +243,7 @@ textarea {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -687,12 +702,25 @@ textarea {
 
 /* Axial Ring SVG */
 .axial-wrapper {
+  position: relative;
   padding: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-canvas);
   flex: 1;
+}
+
+.axial-scope-bar {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+}
+
+.axial-scope-bar button {
+  padding: 2px 6px;
+  font-size: 10.5px;
 }
 
 .axial-svg {
@@ -1336,4 +1364,156 @@ textarea {
     border-left: none;
     border-top: 1px solid var(--border);
   }
+}
+
+/* TopBar active toggle button */
+.btn-group button.is-on {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Unrolled 2D Balloon Scope Bar */
+.unrolled-balloon-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 10px 0;
+  font-size: 11px;
+}
+
+/* 16-Type Legend & Layer Spotlight Filter Bar */
+.legend-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 14px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.legend-chip:hover {
+  background: var(--accent-soft);
+}
+
+.legend-chip.is-active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  font-weight: 600;
+}
+
+.legend-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1.5px solid;
+  display: inline-block;
+}
+
+/* Station Telemetry Drawer */
+.telemetry-drawer {
+  padding: 8px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.telemetry-card {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.telemetry-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.telemetry-val {
+  font-size: 14px;
+  font-weight: 700;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.telemetry-val span {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.telemetry-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Inspector Connectivity & Reachability Diagnostics */
+.conn-info-box {
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.conn-info-box .transit-info-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.transit-chip.conn-kind-alley {
+  border-color: #0d9488;
+}
+
+.transit-chip.conn-kind-vertical_lift {
+  border-color: #0284c7;
+}
+
+.conn-more {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 2px 4px;
+}
+
+.isolated-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--warn);
+  font-size: 11.5px;
+}
+
+.isolated-list-box {
+  margin-bottom: 6px;
 }

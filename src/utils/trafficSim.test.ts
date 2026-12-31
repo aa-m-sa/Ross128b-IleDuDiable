@@ -7,9 +7,11 @@ describe('StationTrafficSim', () => {
   const locations = parseLocationsCsv(FALLBACK_CSV);
   const connections = planWalkingConnections(locations, DEFAULT_CONNECTION_RULES);
 
-  it('spawns 6 trams, 8 spoke elevators, and valid pedestrian agents', () => {
+  it('spawns 6 passenger + 1 cargo tram, 8 spoke elevators, and valid pedestrian agents', () => {
     const sim = new StationTrafficSim(locations, connections, null, 80);
-    expect(sim.trams).toHaveLength(6);
+    expect(sim.trams).toHaveLength(7);
+    expect(sim.trams.filter((t) => t.kind === 'passenger')).toHaveLength(6);
+    expect(sim.trams.filter((t) => t.kind === 'cargo')).toHaveLength(1);
     expect(sim.spokeElevators).toHaveLength(8);
     expect(sim.pedestrians).toHaveLength(80);
     expect(sim.edges.length).toBeGreaterThan(0);
@@ -68,5 +70,99 @@ describe('StationTrafficSim', () => {
     // Interior agents should now be active inside the selected building
     expect(sim.pedestrians.some((p) => p.isInterior)).toBe(true);
     expect(sim.pedestrians).toHaveLength(60);
+  });
+
+  it('builds walkable edges for bridge walkways and intersecting open spaces', () => {
+    const customLocs = [
+      {
+        id: 'hall-a',
+        zone: 'ring' as const,
+        sectorStart: 8,
+        sectorEnd: 10,
+        laneStart: 'C',
+        laneEnd: 'C',
+        deckStart: 1 as const,
+        deckEnd: 1 as const,
+        name: 'Hall A',
+        shortName: '',
+        type: 'open_area' as const,
+        layer: 'atrium' as const,
+        notes: '',
+      },
+      {
+        id: 'hall-b',
+        zone: 'ring' as const,
+        sectorStart: 8,
+        sectorEnd: 8,
+        laneStart: 'A',
+        laneEnd: 'F',
+        deckStart: 1 as const,
+        deckEnd: 1 as const,
+        name: 'Cross Hall',
+        shortName: '',
+        type: 'open_area' as const,
+        layer: 'atrium' as const,
+        notes: '',
+      },
+      {
+        id: 'bridge-walk',
+        zone: 'ring' as const,
+        sectorStart: 11,
+        sectorEnd: 11,
+        laneStart: 'C',
+        laneEnd: 'D',
+        deckStart: 3 as const,
+        deckEnd: 3 as const,
+        name: 'Bridge 11',
+        shortName: '',
+        type: 'walkway' as const,
+        layer: 'bridge' as const,
+        notes: '',
+      },
+    ];
+    const sim = new StationTrafficSim(customLocs, [], null, 20);
+    // Should include a D3 edge across Bridge 11 (Lanes C=2 -> D=3 at Sector 11)
+    const hasBridgeEdge = sim.edges.some(
+      (e) =>
+        e.from.sector === 11 &&
+        e.from.deck === 3 &&
+        ((e.from.lane === 2 && e.to.lane === 3) || (e.from.lane === 3 && e.to.lane === 2))
+    );
+    expect(hasBridgeEdge).toBe(true);
+    // Should include a D1 transverse edge across Cross Hall at Sector 8
+    const hasCrossHallEdge = sim.edges.some(
+      (e) => e.from.sector === 8 && e.from.deck === 1 && e.from.lane !== e.to.lane
+    );
+    expect(hasCrossHallEdge).toBe(true);
+  });
+
+  it('spawns 2 bounded D4 secondary shuttle trams when a Deck 4 tramway is present', () => {
+    const withSecondary = [
+      ...locations,
+      {
+        id: 'sec-tram-d4',
+        zone: 'ring' as const,
+        sectorStart: 25,
+        sectorEnd: 36,
+        laneStart: 'C',
+        laneEnd: 'C',
+        deckStart: 4 as const,
+        deckEnd: 4 as const,
+        name: 'Secondary Tram D4',
+        shortName: 'Sec Tram',
+        type: 'tramway' as const,
+        layer: 'artery' as const,
+        notes: '',
+      },
+    ];
+    const sim = new StationTrafficSim(withSecondary, connections, null, 40);
+    const secTrams = sim.trams.filter((t) => t.kind === 'secondary');
+    expect(secTrams).toHaveLength(2);
+    for (let i = 0; i < 120; i++) sim.step(0.05);
+    for (const t of secTrams) {
+      expect(t.deck).toBe(4);
+      expect(t.sector).toBeGreaterThanOrEqual(25);
+      expect(t.sector).toBeLessThanOrEqual(36);
+    }
   });
 });

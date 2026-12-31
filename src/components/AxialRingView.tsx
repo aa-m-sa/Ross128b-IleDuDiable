@@ -8,6 +8,7 @@ import {
   SPOKES,
   STATION_SPECS,
   type Deck,
+  type LocationType,
   type StationLocation,
 } from '../types/station';
 import { SvgScaleBar } from './SvgScaleBar';
@@ -20,7 +21,9 @@ interface AxialRingViewProps {
   labelMode: LabelMode;
   trafficSim: SharedTrafficSim;
   activeSector: number;
+  pinnedSector: number;
   selectedLocationId: string | null;
+  typeFilter?: LocationType | null;
   onSelectLocation: (id: string | null) => void;
   onHoverSector: (sector: number | null) => void;
   onPinSector: (sector: number) => void;
@@ -62,7 +65,8 @@ function layoutSideColumn(
   if (items.length === 0) return [];
   const sorted = [...items].sort((a, b) => a.ey - b.ey);
   const minY = -CY + 16;
-  const maxY = CY - 16;
+  // Reserve bottom clearance on the left side for the SCALE (AXIAL) bar
+  const maxY = side === 'left' ? CY - 42 : CY - 18;
 
   const ys = sorted.map((it) => Math.max(minY, Math.min(maxY, it.ey)));
   for (let pass = 0; pass < 8; pass++) {
@@ -100,12 +104,15 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
   labelMode,
   trafficSim,
   activeSector,
+  pinnedSector,
   selectedLocationId,
+  typeFilter = null,
   onSelectLocation,
   onHoverSector,
   onPinSector,
 }) => {
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
+  const [balloonScope, setBalloonScope] = useState<'nearby' | 'all' | 'selected'>('nearby');
   const simLayerRef = useRef<SVGGElement | null>(null);
   const sectorAngle = (2 * Math.PI) / SECTORS_COUNT;
   const outerHullR = INNER_RING_R + 4 * DECK_BAND;
@@ -128,16 +135,22 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
     });
 
     const tramEls: SVGRectElement[] = [];
-    for (let i = 0; i < simInit.trams.length * 2; i++) {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '6.2');
-      r.setAttribute('height', '2.8');
-      r.setAttribute('rx', '0.9');
-      r.setAttribute('fill', '#ef4444');
-      r.setAttribute('stroke', '#7f1d1d');
-      r.setAttribute('stroke-width', '0.5');
-      g.appendChild(r);
-      tramEls.push(r);
+    for (const tram of simInit.trams) {
+      const fill =
+        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
+      const stroke =
+        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
+      for (let cIdx = 0; cIdx < 2; cIdx++) {
+        const r = document.createElementNS(SVG_NS, 'rect');
+        r.setAttribute('width', tram.kind === 'secondary' ? '5.4' : '6.2');
+        r.setAttribute('height', '2.8');
+        r.setAttribute('rx', '0.9');
+        r.setAttribute('fill', fill);
+        r.setAttribute('stroke', stroke);
+        r.setAttribute('stroke-width', '0.5');
+        g.appendChild(r);
+        tramEls.push(r);
+      }
     }
 
     const elevEls: SVGCircleElement[] = simInit.spokeElevators.map(() => {
@@ -152,11 +165,15 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
 
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
-        const pt = sim.getPedestrianPoint(sim.pedestrians[i]);
+        const ped = sim.pedestrians[i];
+        const pt = sim.getPedestrianPoint(ped);
         const a = (pt.sector - 0.5) * sectorAngle;
         const r = INNER_RING_R + (4 - pt.deck + (1 - pt.deckFrac)) * DECK_BAND;
-        pedEls[i].setAttribute('cx', (Math.sin(a) * r).toFixed(1));
-        pedEls[i].setAttribute('cy', (-Math.cos(a) * r).toFixed(1));
+        const el = pedEls[i];
+        el.setAttribute('cx', (Math.sin(a) * r).toFixed(1));
+        el.setAttribute('cy', (-Math.cos(a) * r).toFixed(1));
+        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+        el.setAttribute('r', ped.isInterior ? '1.7' : '1.45');
       }
 
       let tIdx = 0;
@@ -164,9 +181,13 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
         for (const carOff of [-0.14, 0.14]) {
           const el = tramEls[tIdx++];
           if (!el) continue;
-          const sCar = ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
+          const sCar =
+            tram.minSector != null
+              ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
+              : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
           const a = (sCar - 0.5) * sectorAngle;
-          const r = INNER_RING_R + 3.55 * DECK_BAND + tram.laneOffset * 3.5;
+          const deckBandPos = 4 - tram.deck + 0.55;
+          const r = INNER_RING_R + deckBandPos * DECK_BAND + tram.laneOffset * 3.5;
           const tx = Math.sin(a) * r;
           const ty = -Math.cos(a) * r;
           const deg = (a * 180) / Math.PI;
@@ -256,6 +277,14 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
       const pillW = Math.max(30, shortLabel.length * 5.2 + 10);
       const style = LOCATION_TYPE_STYLES[loc.type];
 
+      if (balloonScope === 'selected' && loc.id !== selectedLocationId) continue;
+      if (typeFilter && loc.type !== typeFilter && loc.id !== selectedLocationId) continue;
+      if (balloonScope === 'nearby' && loc.id !== selectedLocationId) {
+        let dSec = Math.abs(midSec - pinnedSector);
+        dSec = Math.min(dSec, SECTORS_COUNT - dSec);
+        if (dSec > 3) continue;
+      }
+
       const raw: Omit<AxialBalloon, 'bx' | 'by'> = {
         id: loc.id,
         shortLabel,
@@ -278,7 +307,7 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
       ...layoutSideColumn(leftRaw, 'left', outerHullR),
       ...layoutSideColumn(rightRaw, 'right', outerHullR),
     ];
-  }, [locations, labelMode, sectorAngle, outerHullR]);
+  }, [locations, labelMode, sectorAngle, outerHullR, balloonScope, pinnedSector, selectedLocationId, typeFilter]);
 
   const makeSectorArc = (sector: number, rIn: number, rOut: number): string => {
     const a0 = (sector - 1) * sectorAngle;
@@ -293,6 +322,31 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
 
   return (
     <div className="axial-wrapper" onMouseLeave={() => onHoverSector(null)}>
+      {labelMode === 'balloons' && (
+        <div className="axial-scope-bar segmented" title="Filter Axial Ring callout balloons">
+          <button
+            type="button"
+            className={balloonScope === 'nearby' ? 'active' : ''}
+            onClick={() => setBalloonScope('nearby')}
+          >
+            ±3 Sec
+          </button>
+          <button
+            type="button"
+            className={balloonScope === 'all' ? 'active' : ''}
+            onClick={() => setBalloonScope('all')}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            className={balloonScope === 'selected' ? 'active' : ''}
+            onClick={() => setBalloonScope('selected')}
+          >
+            Sel
+          </button>
+        </div>
+      )}
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
         className="axial-svg"
@@ -352,13 +406,14 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
                   const occ = cellOccupancy.get(`${sec}:${deck}`);
                   const isSel =
                     occ != null && (occ.id === selectedLocationId || occ.id === hoveredLocId);
+                  const isDimmedByFilter = Boolean(typeFilter && occ && occ.type !== typeFilter && !isSel);
                   const fill = occ
                     ? LOCATION_TYPE_STYLES[occ.type].fill
                     : isActive
                       ? 'var(--accent-soft)'
                       : 'transparent';
                   const stroke = isSel
-                    ? LOCATION_TYPE_STYLES[occ.type].stroke
+                    ? '#f59e0b'
                     : 'var(--grid-line)';
 
                   return (
@@ -366,8 +421,9 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
                       key={`${sec}-${deck}`}
                       d={makeSectorArc(sec, r0, r1)}
                       fill={fill}
+                      fillOpacity={isDimmedByFilter ? 0.14 : 1}
                       stroke={stroke}
-                      strokeWidth={isSel ? 1.8 : 0.6}
+                      strokeWidth={isSel ? 2.0 : 0.6}
                       className="svg-axial-cell"
                       onClick={(e) => {
                         if (occ) {
@@ -490,64 +546,72 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
           {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators) */}
           <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
 
-          {/* Perimeter Short-Name Stick-and-Balloon Callouts */}
-          {balloons.map((b) => {
-            const active = b.id === selectedLocationId || b.id === hoveredLocId;
-            const pillX = b.side === 'right' ? b.bx : b.bx - b.pillW;
-            const stickEndX = b.side === 'right' ? b.bx : b.bx;
-            return (
-              <g
-                key={`ax-bln-${b.id}`}
-                className={`svg-balloon ${active ? 'is-active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectLocation(b.id);
-                  onPinSector(b.sector);
-                }}
-                onMouseEnter={() => {
-                  setHoveredLocId(b.id);
-                  onHoverSector(b.sector);
-                }}
-                onMouseLeave={() => setHoveredLocId(null)}
-              >
-                <polyline
-                  points={`${b.ax},${b.ay} ${b.ex},${b.ey} ${stickEndX},${b.by}`}
-                  fill="none"
-                  stroke={active ? 'var(--accent)' : b.color}
-                  strokeWidth={active ? 1.7 : 0.95}
-                  strokeOpacity={active ? 1 : 0.72}
-                />
-                <circle
-                  cx={b.ax}
-                  cy={b.ay}
-                  r={2}
-                  fill={active ? 'var(--accent)' : b.color}
-                  pointerEvents="none"
-                />
-                <rect
-                  x={pillX}
-                  y={b.by - PILL_H / 2}
-                  width={b.pillW}
-                  height={PILL_H}
-                  rx={7.5}
-                  fill={active ? b.color : 'var(--bg-canvas)'}
-                  stroke={active ? 'var(--ink)' : b.color}
-                  strokeWidth={active ? 1.6 : 1.2}
-                />
-                <text
-                  x={pillX + b.pillW / 2}
-                  y={b.by + 2.8}
-                  textAnchor="middle"
-                  fill={active ? '#ffffff' : 'var(--ink)'}
-                  className="svg-balloon-num"
-                  pointerEvents="none"
+          {/* Perimeter Short-Name Stick-and-Balloon Callouts (active rendered last on top) */}
+          {[...balloons]
+            .sort((a, b) => {
+              const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
+              const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
+              return aAct - bAct;
+            })
+            .map((b) => {
+              const active = b.id === selectedLocationId || b.id === hoveredLocId;
+              const dimmed = selectedLocationId != null && !active;
+              const pillX = b.side === 'right' ? b.bx : b.bx - b.pillW;
+              const stickEndX = b.side === 'right' ? b.bx : b.bx;
+              return (
+                <g
+                  key={`ax-bln-${b.id}`}
+                  className={`svg-balloon ${active ? 'is-active' : ''}`}
+                  opacity={dimmed ? 0.45 : 1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectLocation(b.id);
+                    onPinSector(b.sector);
+                  }}
+                  onMouseEnter={() => {
+                    setHoveredLocId(b.id);
+                    onHoverSector(b.sector);
+                  }}
+                  onMouseLeave={() => setHoveredLocId(null)}
                 >
-                  {b.shortLabel}
-                </text>
-                <title>{`${b.fullName} (${b.coords})`}</title>
-              </g>
-            );
-          })}
+                  <polyline
+                    points={`${b.ax},${b.ay} ${b.ex},${b.ey} ${stickEndX},${b.by}`}
+                    fill="none"
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.1 : 0.95}
+                    strokeOpacity={active ? 1 : 0.55}
+                  />
+                  <circle
+                    cx={b.ax}
+                    cy={b.ay}
+                    r={active ? 2.8 : 2}
+                    fill={active ? '#f59e0b' : b.color}
+                    pointerEvents="none"
+                  />
+                  <rect
+                    x={pillX}
+                    y={b.by - PILL_H / 2}
+                    width={b.pillW}
+                    height={PILL_H}
+                    rx={7.5}
+                    fill={active ? b.color : 'var(--bg-canvas)'}
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.0 : 1.2}
+                  />
+                  <text
+                    x={pillX + b.pillW / 2}
+                    y={b.by + 2.8}
+                    textAnchor="middle"
+                    fill={active ? '#ffffff' : 'var(--ink)'}
+                    className="svg-balloon-num"
+                    pointerEvents="none"
+                  >
+                    {b.shortLabel}
+                  </text>
+                  <title>{`${b.fullName} (${b.coords})`}</title>
+                </g>
+              );
+            })}
         </g>
 
         {/* Geometric Scale Bar (exact to outer hull diameter 447.1 m) */}

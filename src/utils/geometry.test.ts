@@ -167,4 +167,92 @@ describe('station geometry utilities', () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0].locationIds).toEqual(['a', 'b']);
   });
+
+  it('allows intersecting open spaces (atriums/hallways) and bridges crossing open spaces or walkways without overlap errors', () => {
+    const diploHall = makeLoc({
+      id: 'diplo-hall',
+      name: "Diplomats' Hallway",
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 8,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1,
+      deckEnd: 4,
+    });
+    const crossHall = makeLoc({
+      id: 'cross-hall',
+      name: 'Cross-Hallway',
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 8,
+      sectorEnd: 8,
+      laneStart: 'A',
+      laneEnd: 'F',
+      deckStart: 1,
+      deckEnd: 2,
+    });
+    const bridge11 = makeLoc({
+      id: 'bridge-11',
+      name: 'Bridge 11',
+      type: 'walkway',
+      layer: 'bridge',
+      sectorStart: 11,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'D',
+      deckStart: 3,
+      deckEnd: 3,
+    });
+    const solidEncroaching = makeLoc({
+      id: 'solid-hit',
+      name: 'Solid Block',
+      type: 'building',
+      layer: 'structure',
+      sectorStart: 9,
+      sectorEnd: 9,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1,
+      deckEnd: 1,
+    });
+
+    // Intersecting open halls + bridge crossing atrium -> zero warnings
+    expect(detectOverlaps([diploHall, crossHall, bridge11])).toEqual([]);
+
+    // Solid building encroaching into an atrium -> still flagged as error
+    const withSolid = detectOverlaps([diploHall, solidEncroaching]);
+    expect(withSolid).toHaveLength(1);
+    expect(withSolid[0].locationIds).toEqual(['diplo-hall', 'solid-hit']);
+  });
+
+  it('enforces artery passage precedence: solid tunnel > bridge underpass > open space regardless of array order', () => {
+    const atrium = makeLoc({
+      id: 'atr',
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 11,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 3,
+      deckEnd: 3,
+    });
+    const bridge = makeLoc({
+      id: 'br',
+      type: 'walkway',
+      layer: 'bridge',
+      sectorStart: 11,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 3,
+      deckEnd: 3,
+    });
+
+    // Bridge over atrium must resolve to 'underpass' in either order
+    expect(getArteryPassageMode([atrium, bridge], 11, 'C', 3).mode).toBe('underpass');
+    expect(getArteryPassageMode([bridge, atrium], 11, 'C', 3).mode).toBe('underpass');
+  });
 });

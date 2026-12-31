@@ -11,18 +11,18 @@ admin-plaza-hall,ring,47,48,C,D,1,2,Admin Plaza Hall,Plaza Hall,open_area,atrium
 public-admin-bldg,ring,3,4,A,D,1,2,The AAC Public Administration Building,Public Admin,building,bridge,Office building; bridges Lanes C-D transit arteries
 dd-mercantile-tower,ring,3,4,E,F,1,4,D-D Mercantile Tower,D-D Tower,building,structure,Commercial / mercantile office tower
 mesp-free-clinic,ring,46,48,E,F,1,4,MeSP Central Free Hospital,MeSP Central,medical,structure,Central free clinic and medical facility
-office-modules-s45-48,ring,45,48,A,B,1,4,Office Modules A,Offices A,building,structure,Modular administrative offices
-vaatturi-ziekekikn-koju,ring,1,1,E,E,1,1,Vaatturi Ziek'ek'ik'n koju,Ziek'ek'ik,marker,marker,Tailor's stall in the D-D Mercantile Tower ground-level arcade
-new-sector-01-block,ring,1,2,E,F,2,3,Central Commercial Block,,commercial,structure,
-new-sector-01-block-2,ring,1,2,E,F,1,1,Free Bazaar Buildings,Free Bazaar,commercial,structure,
-new-location-s36,ring,34,36,A,B,3,4,Industrial Cargo Terminal D,Terminal D,industrial,structure,Connections to larger structures outside the ring
+office-modules-s45-48,ring,45,48,A,B,1,4,Office Modules A,Offices A,building,structure,"Modular high quality offices, leased to major corporations that don't their own property on the station (including news agencies, finance, etc)"
+vaatturi-ziekekikn-koju,ring,1,1,E,E,1,1,Vaatturi Ziek'ek'ik'n koju,Ziek'ek'ik,marker,marker,Tailor's stall in the ground-level arcade
+new-sector-01-block,ring,2,2,E,F,2,3,Central Commercial Block,,commercial,structure,Upscale mall and entertainment complex
+new-sector-01-block-2,ring,1,2,E,F,1,1,Free Bazaar Ground Buildings,Bazaar Alleys,commercial,structure,
+new-location-s36,ring,34,36,A,B,3,4,Industrial Cargo Terminal D,Terminal D,industrial,structure,Main Cargo Warehouse and TerminalConnections to larger structures outside the ring
 new-sector-34-block,ring,34,36,D,F,2,4,Fusion Fuel Mgmt Control,Fuel Mgmt,industrial,structure,Main Deuterium-Tritium mixtures processing plants are on the boom.
-new-sector-01-block-3,ring,1,2,A,B,1,2,System Traffic Control (CCC) HQ,CCC HQ,building,structure,
+new-sector-01-block-3,ring,1,2,A,B,1,2,System Traffic Control (CCC) HQ,CCC HQ,building,structure,Also handles official comms
 new-location-s09,ring,8,11,C,C,1,4,Diplomats' Hallway,Le Diplo',open_area,atrium,
 new-location-s07,ring,6,7,A,B,1,2,D-D Ducal Residential Mansion,Ducal Residence,diplomatic,structure,
 new-sector-08-block,ring,8,8,A,F,1,2,Cross-Hallway,The Cross-Hall,open_area,atrium,
 new-sector-06-block,ring,6,7,E,F,1,3,Chinese Embassy,,diplomatic,structure,
-new-location-s06,ring,7,7,C,D,1,2,AAC Chief Comissioner's Mansion,Chief Commissar's Mansion,diplomatic,structure,
+new-location-s06,ring,7,7,C,D,1,2,AAC Chief Commissioner's Mansion,Chief Commissar's Mansion,diplomatic,bridge,Spans over grand vaulted transit gallery on D1
 new-location-s06-2,ring,6,6,C,C,1,4,Small Skylight 6,Skylight 6,open_area,structure,
 new-sector-05-block,ring,6,6,D,D,1,2,Station Burgomaster's Office,Burgomaster's Office,building,structure,
 new-location-s06-3,ring,6,7,D,D,3,4,Burgomaster's Mansion,,residential,structure,
@@ -34,7 +34,7 @@ new-sector-08-block-2,ring,7,7,C,C,3,3,Bridge Cafe,,commercial,bridge,
 new-sector-11-block,ring,5,5,D,F,2,3,Minor Offices,,building,structure,
 new-location-s05,ring,5,5,C,C,3,3,Kiosks´ Bridge,,commercial,bridge,
 new-sector-01-block-4,ring,1,2,E,F,4,4,Plaza Restaurants,,commercial,structure,
-new-sector-45-block,ring,45,45,D,F,4,4,First Response Brigade 454,FR Brigade 454,emergency,structure,
+new-sector-45-block,ring,45,45,D,F,3,4,First Response & Maintenance Brigade 454,FRM Brigade 454,emergency,structure,
 new-sector-01-block-5,ring,1,2,B,B,3,3,High End Boutiques,Boutiques,commercial,structure,
 new-sector-01-block-6,ring,1,2,A,A,3,4,S01A Lux Apartments,,residential,structure,
 new-sector-01-block-7,ring,1,2,B,B,4,4,Lux Residential Atrium,Lux R Atrium,residential,atrium,
@@ -43,7 +43,7 @@ new-sector-08-block-3,ring,8,9,A,B,3,4,UEPA Embassy,,diplomatic,structure,
 new-sector-08-block-4,ring,8,8,D,F,3,4,AC-UR Consulate,,diplomatic,structure,
 new-sector-10-block,ring,10,10,A,B,3,4,Euro-Martian  E.M.E.C. Consulate,EMEC Consulate,diplomatic,structure,
 new-sector-45-block-2,ring,45,45,D,E,1,1,First Response Brigade 451,FR Brigade 451,emergency,structure,
-new-sector-44-block,ring,44,45,F,F,1,1,Utillity 44 Block,,utility,structure,
+new-sector-44-block,ring,44,45,F,F,1,1,Utility 44 Block,,utility,structure,
 new-sector-47-block,ring,47,48,C,D,3,4,Grand Hotel 47,,hospitality,structure,
 new-sector-46-block,ring,46,46,C,D,4,4,Hotel Park,,open_area,structure,
 new-sector-09-block-2,ring,9,9,D,F,1,1,First Response Brigade of Diplomic Quartier,FR Brigade DQ,emergency,structure,
@@ -67,15 +67,15 @@ new-sector-11-block-3,ring,12,12,F,F,4,4,Creché DQ,Creché DQ,education,structu
 new-sector-11-block-4,ring,11,11,D,D,4,4,Private School of DIplomat Quarters,l'École DQ,education,structure,
 new-sector-11-block-5,ring,11,11,E,F,4,4,S11 Utility Block,S11 Util. Block,utility,structure,
 new-sector-10-block-5,ring,10,10,E,F,4,4,Free Offices d'DQ 4,Fr. Offices d'QD 4,building,structure,
-new-sector-10-block-6,ring,10,10,D,F,1,1,Hotel Diplomaticue,Hotel Diplo',hospitality,structure,
+new-sector-10-block-6,ring,10,10,D,F,1,1,Hotel Diplomatique,Hotel Diplo',hospitality,structure,
 new-sector-10-block-7,ring,10,11,A,B,2,2,Staff Residence DQ,Staff R. DQ,residential,structure,
 new-sector-11-block-6,ring,11,11,D,F,1,1,Free Offices of DQ,Fr. Offices d'DQ 1,building,structure,
 new-sector-37-block,ring,37,37,D,F,1,1,S37 Util. Block,S37 Util. Block,utility,structure,
 new-sector-12-block-3,ring,12,12,B,E,1,1,International Post Office,Intl' Post,building,structure,
 new-location-s12,ring,12,12,F,F,1,1,S12F UB,,utility,structure,
 new-sector-11-block-7,ring,11,11,A,B,1,1,S11 Cmrc Zone,,commercial,structure,
-new-sector-26-block,ring,26,28,A,C,2,3,S26 Cancriform Enclave,Cancri Enclave,residential,structure,
-new-sector-13-block,ring,13,14,A,B,3,3,Customs Offices,Customs,building,structure,
+new-sector-26-block,ring,26,28,A,C,2,3,S26 Cancriform Enclave,Cancri Enclave,residential,structure,Main Promenade passes through a climate-sealed glass human sky-tube on D3
+new-sector-13-block,ring,13,14,A,B,3,3,Customs Offices,Customs Off,building,structure,
 new-sector-14-block,ring,14,14,A,C,4,4,Customs Technical Area,Customs T,industrial,structure,
 new-sector-12-block-4,ring,12,12,D,F,2,3,Commercial Arbitration Court,Arbitration Courts,building,structure,
 new-sector-03-block-2,ring,3,3,A,D,3,3,AAC Commisioners' Council Chambers,AAC Council,building,structure,
@@ -83,22 +83,22 @@ new-location-s05-2,ring,5,5,C,C,2,2,Chief of Gendarmes' House,Chief du FGP,resid
 new-location-s04,ring,4,4,C,D,3,3,DD Atrium,,building,atrium,
 new-sector-04-block,ring,4,4,A,B,3,4,Bank of Dubois Alpha Centauri,Bank du DAC,building,structure,
 new-sector-04-block-2,ring,4,4,C,D,4,4,Gym of DD Corp,,athletics,structure,
-new-sector-05-block-6,ring,5,5,C,D,1,1,Gendermes Station S5,FGP St'05,security,structure,
+new-sector-05-block-6,ring,5,5,C,D,1,1,Gendarmes Station S5,FGP St'05,security,structure,
 new-sector-12-block-5,ring,12,12,C,C,2,3,Gendarmes HQ Station at S12,FGP HQ St'12,security,structure,
 new-sector-12-block-6,ring,12,12,A,B,2,2,FGP Office Annex,FGP HQ Offices,security,structure,
 new-sector-12-block-7,ring,12,12,A,A,1,1,S12A Utility Block,S12A UB,utility,structure,
 new-sector-13-block-2,ring,13,13,C,D,1,4,Courts' Hall,,open_area,atrium,
 new-sector-14-block-2,ring,14,15,D,D,2,4,AAC Criminal Court,Criminal Court,building,structure,
-new-sector-16-block,ring,16,16,D,D,2,3,Court Holding Cells,Court Jail,security,structure,
+new-sector-16-block,ring,16,16,D,D,2,3,Court Holding Cells,Court Jail,security,structure,Convicted prisoners are transported for hard labor elsewhere in the system.
 new-sector-16-block-2,ring,16,16,C,E,1,1,Gendarmes' Station S16,FGP St'16,security,structure,
 new-sector-36-block,ring,36,36,D,E,1,1,Gendarmes Station S36,FGP St'36,security,structure,
 new-sector-25-block,ring,25,25,B,C,1,1,Gendarmes Station S25,FGP St'25,security,bridge,
 new-sector-24-block,ring,24,24,C,D,1,4,Park C,,open_area,structure,
 new-sector-13-block-3,ring,13,13,E,F,1,2,AAC Civil Court,Civil Court,building,structure,
 new-sector-13-block-4,ring,13,13,A,B,1,1,Interstellar Ship Registry Service,Intl' Ship Registry,building,structure,
-new-sector-14-block-3,ring,14,14,C,C,3,3,Commercial Banking Atrium,Cmrc Banks' Atrium,building,atrium,
+new-sector-14-block-3,ring,14,14,C,C,2,3,Commercial Banking Atrium,Cmrc Banks' Atrium,building,atrium,
 new-sector-15-block,ring,15,15,A,C,3,4,"Hong Kong, Shangai, & Barnard-Xiang Cmr Bank",HSBXC Bank,building,atrium,
-new-sector-16-block-3,ring,16,16,A,C,3,3,Dubois Ship Insurance,Dubois Ship Insr.,building,atrium,
+new-sector-16-block-3,ring,16,16,A,C,3,3,Dubois Ship Insurance,Dubois Ship Insr.,building,bridge,
 new-sector-14-block-4,ring,14,15,A,B,1,2,Legal Practioners' Office Cluster,Jurists' Cluster,building,structure,
 new-sector-14-block-5,ring,14,15,C,C,1,1,Jurists' Stalls,,commercial,atrium,
 new-sector-14-block-6,ring,14,15,D,D,1,1,Lawmakers' Park,,open_area,atrium,
@@ -108,3 +108,135 @@ new-sector-13-block-5,ring,13,13,E,F,4,4,S13 Commerce Zone,S13 Cmrc Zone,buildin
 new-sector-13-block-6,ring,13,13,A,B,4,4,First Response Brigade at 134,FR Brigade 134,emergency,structure,
 new-sector-33-block,ring,33,33,A,B,3,4,Logistics Offices,,building,structure,
 new-sector-37-block-2,ring,37,37,C,D,3,3,Atrium D,,open_area,structure,
+new-sector-14-block-8,ring,14,14,E,F,2,2,AAC Hall of Records,Records,building,structure,
+new-sector-13-block-7,ring,13,13,A,B,2,2,Civil Servants' Temporary Accomodation,Officials' Hostel,residential,structure,
+new-sector-37-block-3,ring,37,37,E,E,3,4,Central Power Management,Central Pwr,industrial,structure,
+new-sector-37-block-4,ring,37,37,F,F,4,4,HVDC Substation Spoke D,HVDC D,utility,structure,
+new-sector-37-block-5,ring,37,37,D,F,2,2,Utilities Offices,Util Off,building,structure,
+new-sector-25-block-2,ring,25,25,F,F,4,4,HVDC Substation Spoke C,HVDC C,utility,structure,
+new-sector-26-block-2,ring,26,27,F,F,4,4,Secondary Power Mgmt,2nd'ry Pwr,industrial,structure,
+new-sector-37-block-6,ring,37,37,A,B,3,4,Dockworkers' Shift Change Halls,Dockworkers' Hall,industrial,structure,
+new-sector-25-block-3,ring,25,26,A,A,1,1,S25 Util Block,,utility,structure,
+new-sector-25-block-4,ring,25,25,C,D,2,3,Atrium C,,open_area,structure,
+new-sector-23-block,ring,23,24,E,F,3,4,Colonists' Staging Hostels,Stagers,hospitality,structure,Dormitory/like temporar hostels for colonists
+new-sector-23-block-2,ring,23,24,A,B,1,3,Immigration & Customs Services,Migr. & Customs,security,structure,
+new-sector-22-block,ring,22,24,E,F,1,1,Pod Hotel District,Pod Hotels,hospitality,structure,Cheap and low class but some privacy
+new-sector-25-block-5,ring,25,26,D,D,1,1,Spoke C Food stalls and Bazaar,C Bazaar Bridge,commercial,bridge,
+new-sector-44-block-2,ring,45,45,C,C,2,4,Public Library,,education,structure,
+new-sector-45-block-3,ring,45,46,D,D,2,2,AAC Schools,,education,structure,
+new-location-s46,ring,46,46,C,C,2,2,Booksellers' Atrium,Booksellers',commercial,atrium,
+new-sector-46-block-2,ring,46,48,C,C,2,2,S46-48 Gallery Walk,Gallery Walk,walkway,artery,
+new-sector-44-block-3,ring,44,44,B,C,2,2,Library Crossway,,walkway,artery,
+new-sector-44-block-4,ring,44,44,C,D,2,2,Library Park,,open_area,atrium,
+new-sector-29-block,ring,29,44,B,B,2,2,D-side Walkway,,walkway,artery,
+new-sector-23-block-3,ring,23,23,F,F,2,2,S23 Utility block,,utility,structure,
+new-sector-46-block-3,ring,46,46,C,C,3,3,Theater Atrium,,open_area,atrium,
+new-sector-46-block-4,ring,46,46,D,D,3,3,Independent Theatre,The Theatre,commercial,structure,
+new-sector-38-block,ring,39,44,A,B,4,4,Indoor Hydroponics A,Hydroponics A,industrial,structure,
+new-sector-38-block-2,ring,38,38,A,C,2,4,Cold Storages,Stores,industrial,structure,Insulated transit sleeves pass through cold-storage bulkhead on D2 and D3
+new-sector-38-block-3,ring,38,38,D,E,1,1,Cargo Tram Station 38,Cargo St 38,industrial,structure,
+new-sector-34-block-2,ring,34,34,D,E,1,1,Cargo Tram Station 34,Cargo St 34,industrial,structure,
+new-sector-21-block,ring,21,23,D,D,1,1,Pub Bridge,,commercial,bridge,
+new-sector-22-block-2,ring,22,23,C,C,1,1,Fast Food Stalls,Food Stalls,commercial,atrium,
+new-sector-17-block,ring,17,17,B,D,1,1,Grocers' Atrium,,commercial,atrium,
+new-sector-17-block-2,ring,17,17,E,F,1,1,Grocers,,commercial,structure,
+new-sector-16-block-4,ring,16,16,F,F,1,1,S16 Util Block,,utility,structure,
+new-sector-16-block-5,ring,16,17,A,A,1,1,Drystan-Dubois Cineplex,Cineplex,commercial,structure,
+new-sector-16-block-6,ring,16,16,B,B,1,2,People's Chinese Mini-Opera,Chinese Mini-Opera,commercial,structure,
+new-sector-15-block-3,ring,15,18,C,C,2,2,Stock Exchange and Cmmd's Brokerage,Exchange & Brokerage,building,structure,
+new-sector-17-block-3,ring,17,17,A,C,3,3,Brokerage Offices,Brk Off.,building,bridge,
+new-sector-32-block,ring,32,33,E,F,2,2,Waste reclamation center,Waste,utility,structure,
+new-sector-35-block,ring,35,36,A,A,2,2,Mortuary,,utility,structure,
+new-sector-35-block-2,ring,35,36,B,B,1,2,Funeral Home District,Funeral Dist.,commercial,structure,
+new-sector-32-block-2,ring,30,36,C,C,2,2,Workers' Housing Block D2C,Wrkr Housing D2C,residential,structure,
+new-sector-26-block-3,ring,26,29,D,D,2,2,S26-29 Boomside Walk,Boomside Walk,walkway,artery,
+new-sector-29-block-2,ring,29,29,B,C,2,4,Skylight 29,,open_area,atrium,
+new-sector-27-block,ring,27,30,E,E,1,2,Workers Housing Block CE,Wrkr Housing CE,residential,structure,
+new-sector-36-block-2,ring,37,38,C,C,1,1,Industrial Shops Atrium,Shops' Atrium,building,atrium,
+new-sector-32-block-3,ring,32,34,B,B,2,2,Churches & Temples Corridor,Gods' Corridor,commercial,atrium,
+new-sector-32-block-4,ring,32,34,A,A,2,2,Temple District,,building,structure,
+new-sector-37-block-7,ring,37,39,A,B,1,1,1g Machine Shops & Manufacture,1g Machinists,industrial,structure,
+new-sector-38-block-4,ring,38,39,F,F,3,4,Reactor Control Offices,Reactor Ctrl,building,structure,
+new-sector-38-block-5,ring,38,40,F,F,1,2,D-D Industrial Block,,industrial,structure,
+new-sector-21-block-2,ring,22,22,A,B,1,4,Cheap Office District,Offices C,building,structure,
+new-sector-21-block-3,ring,21,21,A,C,1,1,Legal Nightclub Zone 21,Club Zone 21,commercial,structure,
+new-sector-26-block-4,ring,26,28,D,D,2,2,Cancri Teahouses,,commercial,bridge,
+new-sector-25-block-6,ring,25,26,E,F,1,1,Spoke C Retail Zone,C Retail Z,commercial,structure,"General retail, services, laundromats."
+new-sector-26-block-5,ring,26,28,D,D,3,3,Unclear Commercial Permit Area,Black Market,commercial,structure,
+new-sector-30-block,ring,30,32,A,B,4,4,D4 Apartments,D4 Apartm,residential,structure,
+new-sector-46-block-5,ring,46,46,C,D,1,1,Independent News Wire Service,Wires,building,structure,
+new-sector-43-block,ring,43,44,A,B,3,3,Computing Mainframe Center,Mainframe,building,structure,
+new-sector-20-block,ring,19,20,C,C,1,4,Skylight 20,,open_area,structure,
+new-sector-20-block-2,ring,20,21,E,F,1,1,Lodging Houses,,hospitality,structure,
+new-sector-19-block,ring,20,20,D,D,1,1,Tram Service Depot,Depot,industrial,structure,
+new-sector-19-block-2,ring,19,20,A,B,1,1,Legal Club Zone 19,Club Zone 19,commercial,structure,
+new-sector-44-block-5,ring,41,44,A,C,1,1,Mid-Scale Apartment Block 41D1,Mid Apartm 41D1,residential,bridge,Arcaded ground-floor boulevard along Albert Blvd
+new-sector-45-block-4,ring,45,45,C,C,1,1,Kiosks 45,,commercial,structure,
+new-sector-40-block,ring,40,40,A,B,1,1,First Response and Maintenance Brigade 401,FRM Brigade 401,emergency,structure,
+new-sector-01-block-8,ring,1,1,F,F,3,3,HVDC A,,utility,structure,
+new-sector-13-block-8,ring,13,13,F,F,3,3,HVDC B,,utility,structure,
+new-sector-01-block-9,ring,1,1,E,E,3,3,Tourist Info Kiosk,Tourist Info,commercial,structure,
+new-sector-01-block-10,ring,1,1,E,F,2,2,AAC Administrative College,Admin College,building,structure,
+new-sector-20-block-3,ring,20,21,A,B,3,3,Research Academy,Academy,education,structure,
+new-sector-19-block-3,ring,19,19,A,B,3,3,D-D Surete Offices,Surete,security,structure,
+new-sector-39-block,ring,39,40,C,D,2,2,Wrkr Housing D2CD,,residential,structure,
+new-sector-40-block-2,ring,40,42,A,A,2,2,Mid-lux Residential Block 40,Mid-lux Quarters-40,residential,structure,Medium sizing but stellar view
+new-sector-44-block-6,ring,43,45,E,F,2,2,Lower Mid Residential F,Complex F,residential,structure,Reactor view not fashionable
+new-sector-43-block-2,ring,43,43,C,D,2,2,Gaming Kiosks,Games,commercial,structure,
+new-sector-43-block-3,ring,44,44,A,B,2,2,Commercial Gym,Cmrc Gym,athletics,structure,
+new-sector-43-block-4,ring,43,43,A,B,2,2,S43 Detached Housing Module,S43 Detach,residential,structure,
+new-sector-41-block,ring,41,41,B,D,2,2,S41 Offices,,building,structure,
+new-sector-42-block,ring,42,42,B,C,2,2,Commercial Creche,Cmrc Creche,education,structure,
+new-sector-38-block-6,ring,38,40,E,E,2,2,Technical Area,Tech A,industrial,structure,
+new-sector-41-block-2,ring,41,43,E,F,1,1,Wrkr Complx 41,,residential,structure,
+new-sector-27-block-2,ring,27,31,F,F,1,1,Wrkr Housing CF1,Wrkr Housing CF1,residential,structure,
+new-sector-28-block,ring,28,33,E,F,4,4,Indoor Hydroponics C,Hydroponics C,industrial,structure,
+new-sector-29-block-3,ring,29,29,D,E,3,3,Independent Community School,L'École du 29,education,structure,Elementaryand high school by volunteers
+new-sector-42-block-2,ring,42,44,C,C,3,3,Library Commerce Hall,Library Hall,commercial,atrium,
+new-sector-43-block-5,ring,43,44,D,D,3,3,School of Albert Dubois Scholarly Bequest Recipients,Bequest Scholars' School,education,structure,Upper Primary and secondary school
+new-sector-30-block-2,ring,30,30,A,F,3,3,303 Path,,walkway,artery,
+new-sector-42-block-3,ring,42,42,A,F,3,3,423 Path,,walkway,artery,
+new-sector-18-block,ring,18,18,A,F,3,3,183 Path,,walkway,artery,
+new-sector-06-block-4,ring,6,6,A,C,3,3,S06 Path,,walkway,artery,
+new-sector-05-block-7,ring,5,5,C,F,3,3,S05 Path,,walkway,artery,
+new-sector-29-block-4,ring,29,29,A,A,2,3,Independent Childminders and Nannies,Childminding Service,education,structure,
+new-sector-31-block,ring,31,32,E,F,3,3,The Arena Pit,The Pit,commercial,structure,Warehouse block turned to unlicensed sports arena
+new-sector-31-block-2,ring,31,32,C,C,3,3,Boxers' Row,,commercial,structure,Commercial Sports facilities
+new-sector-25-block-7,ring,25,25,E,F,2,3,Commercial Bathhouses,The Baths,commercial,structure,
+new-sector-19-block-4,ring,19,19,D,F,1,2,First Response & Maintenance Brig 191,FRM Brigade 191,emergency,structure,
+new-sector-27-block-3,ring,27,28,A,C,1,1,S27 Mid Apart Block,,residential,bridge,Arcaded ground-floor boulevard along Albert Blvd
+new-sector-32-block-5,ring,32,32,D,F,1,1,S32 Util Block,,utility,structure,
+new-sector-26-block-6,ring,26,26,B,C,1,1,S26 Office Area,Offices du Crab,building,structure,Office Buidling mostly used by cancris
+new-sector-25-block-8,ring,25,25,D,E,4,4,Bath Cafes,,commercial,structure,
+new-sector-38-block-7,ring,38,39,D,E,3,4,S38 Industrial Area,S38 Ind,industrial,structure,
+new-sector-26-block-7,ring,26,31,F,F,2,2,Wrkr Housing CF2,,residential,structure,
+new-sector-26-block-8,ring,26,26,E,E,2,2,S26 Kiosks,,commercial,structure,
+new-sector-30-block-3,ring,30,31,D,D,1,2,S30 Industrial,S30 Ind,industrial,structure,
+new-sector-33-block-2,ring,33,33,D,F,1,1,S33 Industrial 1,S33 Ind 1,industrial,structure,
+new-sector-33-block-3,ring,33,33,D,F,3,3,S33 Industrial 3,S33 Ind 3,industrial,structure,
+new-sector-44-block-7,ring,44,44,E,F,3,4,Offices 44,,building,structure,
+new-sector-41-block-3,ring,41,42,A,B,3,3,S41 Detached Housing Modules,S41 Detach,residential,structure,
+new-sector-41-block-4,ring,41,43,E,F,3,4,S41-D3-4 Housing Complex,S41 New Boomside,residential,structure,"New medium tier housing, unfashionable boomside"
+new-sector-41-block-5,ring,41,44,C,C,4,4,S44 Housing Block Near Hydroponics,Hydro Row,residential,structure,"Upper medium housing, mostly for hydroponics workers. Desireable, hydroponic vegatation is viewed pretty"
+new-sector-25-block-9,ring,25,36,C,C,4,4,Secondary Tram,2ndry Tram,tramway,artery,
+new-sector-35-block-3,ring,35,36,C,C,4,4,Cargo Tram Terminal D4,Tram Term D4,industrial,structure,
+new-sector-30-block-4,ring,30,33,C,D,4,4,S30D Storages,,industrial,structure,"Storage, warehouses"
+exchange-clerks-hotel,ring,16,17,E,F,2,3,Exchange & Clerks' Hotel,Exchange Hotel,hospitality,structure,Mid-tier business and merchant hotel near Stock Exchange
+s16-18-stellar-mid-apt,ring,16,18,A,B,4,4,S16-18 Stellar Mid-Tier Apartments,S16-18 Mid Apt,residential,structure,"Mid-class apartments for clerks, jurists, and brokers"
+s16-18-boomside-flats,ring,16,18,D,F,4,4,S16-18 Boomside Flats,S16-18 Flats,residential,structure,Compact lower-mid apartments for office and service staff
+s18-clerks-apartments,ring,18,18,A,B,1,2,S18 Clerks' Apartments,S18 Clerks Apt,residential,structure,Mid-tier Stellar-side apartments
+s18-lower-mid-tenements,ring,18,18,E,F,1,2,S18 Lower-Mid Tenements,S18 Tenements,residential,structure,Compact Boom-side lower-mid housing
+s19-21-academy-flats,ring,19,21,A,B,2,2,Academy & District Flats S20A,Academy Flats,residential,structure,"Student, junior researcher, and service-worker flats"
+s19-21-stellar-micro-apt,ring,19,21,A,B,4,4,S19-21 Stellar Micro-Apartments,S19-21 Micro,residential,structure,High-density compact studios
+s19-20-boomside-workers-hab,ring,19,20,E,F,3,4,S19-20 Boomside Workers' Hab-Blocks,S19-20 Wrkr Hab,residential,structure,High-density low-class workers' housing
+miners-leave-bunkhouses,ring,20,21,E,F,2,2,Miners' Leave Bunkhouses,Miners' Bunks,hospitality,structure,Cheap transient bunkhouses for asteroid miners on leave
+spoke-c-capsule-annex,ring,22,22,E,F,2,3,Spoke C Capsule Annex,Capsule Annex,hospitality,structure,High-density capsule hotel annex above Pod Hotel District
+s22-steerage-micro-flats,ring,22,22,E,F,4,4,S22 Steerage Micro-Flats,S22 Micro-Flats,residential,structure,Dense low-class hab-block
+s23-24-dockside-workers-flats,ring,23,24,A,B,4,4,S23-24 Dockside Workers' Flats,S23-24 Wrkr Flats,residential,structure,Dense working-class flats above Immigration & Customs
+spoke-c-steerage-tenements-s25a,ring,25,25,A,B,2,4,Spoke C Steerage Tenements S25A,S25A Tenements,residential,structure,Dense low-class tenements near Atrium C and The Baths
+s26-28-upper-enclave-flats,ring,26,28,A,B,4,4,S26-28 Upper Enclave Flats,Upper Enclave,residential,structure,Compact apartments above Cancriform Enclave
+boomside-workers-hab-c3,ring,26,28,E,F,3,3,Boomside Workers' Hab C3,Wrkr Hab C3,residential,structure,High-density workers' housing on Boom side
+s29-33-low-class-hab-a1,ring,29,33,A,B,1,1,S29-33 Low-Class Hab-Blocks A1,S29-33 Hab A1,residential,structure,High-density low-class housing along Albert Blvd
+boxers-row-tenements,ring,31,32,A,B,3,3,Boxers' Row Tenements,Boxers' Tenem.,residential,structure,Dense working-class tenements opposite Boxers' Row
+s39-40-stellar-workers-flats,ring,39,40,A,B,3,3,S39-40 Stellar Workers' Flats,S39-40 Flats,residential,structure,Lower-mid workers' flats near Hydroponics
+s40-boomside-workers-complex,ring,40,40,D,F,3,3,S40 Boomside Workers' Complex,S40 Wrkr Cmplx,residential,structure,High-density workers' housing on Boom side

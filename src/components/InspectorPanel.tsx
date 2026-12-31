@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, MapPin, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, GitBranch, MapPin, Plus, Trash2 } from 'lucide-react';
 import {
   DECKS,
   LANES,
@@ -16,6 +16,7 @@ import {
   type StationLocation,
   type Zone,
 } from '../types/station';
+import type { ConnectivityAudit } from '../utils/connections';
 import {
   computeFloorAreaSqM,
   formatCoordSummary,
@@ -27,6 +28,7 @@ interface InspectorPanelProps {
   location: StationLocation | null;
   locations: StationLocation[];
   warnings: OverlapWarning[];
+  connectivityAudit: ConnectivityAudit;
   onUpdate: (id: string, patch: Partial<StationLocation>) => void;
   onDelete: (id: string) => void;
   onCreateNew: () => void;
@@ -38,6 +40,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   location,
   locations,
   warnings,
+  connectivityAudit,
   onUpdate,
   onDelete,
   onCreateNew,
@@ -49,6 +52,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     : warnings;
   const isMarker = location != null && (location.type === 'marker' || location.layer === 'marker');
   const intersectingArteries = location ? getIntersectingArteries(location, locations) : [];
+  const locationConnections = location
+    ? connectivityAudit.connectionsByLocationId.get(location.id) ?? []
+    : [];
+  const isIsolated = location != null && connectivityAudit.isolatedIds.has(location.id);
+  const locById = new Map(locations.map((l) => [l.id, l]));
+  const isolatedLocations = locations.filter((l) => connectivityAudit.isolatedIds.has(l.id));
+
+  const formatTransitMode = (mode: 'open' | 'tunnel' | 'underpass') => {
+    if (mode === 'tunnel') return 'through-tunnel (direct access)';
+    if (mode === 'underpass') return 'bridge / arcade overpass';
+    return 'open corridor';
+  };
 
   return (
     <aside className="inspector-panel">
@@ -106,9 +121,55 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     onClick={() => onSelectLocation(artery.id)}
                     title={`Click to inspect ${artery.name}`}
                   >
-                    {getShortLabel(artery, 16)} · {mode}
+                    {getShortLabel(artery, 16)} · {formatTransitMode(mode)}
                   </button>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {isIsolated && (
+            <div className="isolated-alert">
+              <AlertTriangle size={13} />
+              <span>No reachable walkway/atrium path under current connection rules.</span>
+            </div>
+          )}
+
+          {locationConnections.length > 0 && (
+            <div className="conn-info-box">
+              <div className="transit-info-title">
+                <GitBranch size={11} />
+                <span>Connected To ({locationConnections.length})</span>
+              </div>
+              <div className="transit-chips">
+                {locationConnections.slice(0, 12).map((c) => {
+                  const otherId = c.fromId === location.id ? c.toId : c.fromId;
+                  const other = locById.get(otherId);
+                  const kindTag =
+                    c.kind === 'vertical_lift'
+                      ? `lift D${c.deck}→D${c.deckTo}`
+                      : c.kind === 'alley'
+                        ? `alley D${c.deck}`
+                        : `D${c.deck}`;
+                  const label = other
+                    ? getShortLabel(other, 14)
+                    : otherId.replace(/^spoke-hub-s/i, 'Spoke S');
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`transit-chip conn-kind-${c.kind}`}
+                      disabled={!other}
+                      onClick={() => other && onSelectLocation(other.id)}
+                      title={c.label}
+                    >
+                      {label} · {kindTag}
+                    </button>
+                  );
+                })}
+                {locationConnections.length > 12 && (
+                  <span className="conn-more">+{locationConnections.length - 12} more</span>
+                )}
               </div>
             </div>
           )}
@@ -405,6 +466,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <span>Delete</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {!location && isolatedLocations.length > 0 && (
+        <div className="warnings-box isolated-list-box">
+          <div className="warnings-title">
+            <AlertTriangle size={14} />
+            <span>Isolated Buildings ({isolatedLocations.length})</span>
+          </div>
+          <ul>
+            {isolatedLocations.map((loc) => (
+              <li key={loc.id} className="warn-info">
+                <button
+                  type="button"
+                  className="warn-btn"
+                  onClick={() => onSelectLocation(loc.id)}
+                >
+                  {loc.name} ({formatCoordSummary(loc)})
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

@@ -9,6 +9,7 @@ import {
   SPOKES,
   STATION_SPECS,
   type Deck,
+  type LocationType,
   type StationLocation,
 } from '../types/station';
 import {
@@ -19,6 +20,7 @@ import {
   getArteryPassageMode,
   getSectorSegments,
   getShortLabel,
+  isOpenSpace,
   isTransverseArtery,
   laneIndex,
   locationCoversDeck,
@@ -38,6 +40,7 @@ interface Ortho3DViewProps {
   trafficSim: SharedTrafficSim;
   pinnedSector: number;
   selectedLocationId: string | null;
+  typeFilter?: LocationType | null;
   theme: 'blueprint' | 'dark';
   onSelectLocation: (id: string | null) => void;
   onPinSector: (sector: number) => void;
@@ -225,6 +228,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   trafficSim,
   pinnedSector,
   selectedLocationId,
+  typeFilter = null,
   theme,
   onSelectLocation,
   onPinSector,
@@ -558,8 +562,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const laneExplodeStep = exL * 1.45;
         const sectorExplodeR = exS * 4.5;
 
-        // 1. Update Pedestrian InstancedMesh (Full Ring)
+        // 1. Update Pedestrian InstancedMesh (Full Ring) + in-place interior/exterior color update
         if (pedMesh) {
+          const extCol = new THREE.Color(theme === 'dark' ? 0xfbbf24 : 0xd97706);
+          const intCol = new THREE.Color(theme === 'dark' ? 0x38bdf8 : 0x0284c7);
           for (let i = 0; i < sim.pedestrians.length; i++) {
             const ped = sim.pedestrians[i];
             const pt = sim.getPedestrianPoint(ped);
@@ -582,22 +588,31 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
             simDummy.updateMatrix();
             pedMesh.setMatrixAt(i, simDummy.matrix);
+            pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
           }
           pedMesh.instanceMatrix.needsUpdate = true;
+          if (pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
         }
 
-        // 2. Update Articulated 2-Car Trams (Full Ring, D1 Lane D)
+        // 2. Update Articulated 2-Car Trams (D1 passenger/cargo + D4 Secondary Tram)
         if (tramMesh) {
-          const hideTrams = curDeck !== 'all' && curDeck !== 1;
           let inst = 0;
           for (const tram of sim.trams) {
+            const hideThis = curDeck !== 'all' && curDeck !== tram.deck;
             for (const carOff of [-0.14, 0.14]) {
-              if (hideTrams) {
+              if (hideThis) {
                 simDummy.scale.set(0, 0, 0);
               } else {
-                const s = tram.sector + carOff;
-                const lane = 3 + tram.laneOffset;
-                const r = RING_R_OUTER - DECK_THICK * 0.32 + sectorExplodeR;
+                const s =
+                  tram.minSector != null
+                    ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff))
+                    : tram.sector + carOff;
+                const lane = tram.lane + tram.laneOffset;
+                const r =
+                  RING_R_OUTER -
+                  (tram.deck - 1) * (DECK_THICK + explodeStep) -
+                  DECK_THICK * 0.32 +
+                  sectorExplodeR;
                 const a = Math.PI / 2 - (s - 0.5) * sectorRad;
                 const y = RING_WIDTH / 2 - (lane + 0.5) * LANE_W + (2.5 - lane) * laneExplodeStep;
                 simDummy.position.set(Math.cos(a) * r, y, -Math.sin(a) * r);
@@ -651,6 +666,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         };
 
         if (pedMesh) {
+          const extCol = new THREE.Color(theme === 'dark' ? 0xfbbf24 : 0xd97706);
+          const intCol = new THREE.Color(theme === 'dark' ? 0x38bdf8 : 0x0284c7);
           for (let i = 0; i < sim.pedestrians.length; i++) {
             const ped = sim.pedestrians[i];
             const pt = sim.getPedestrianPoint(ped);
@@ -667,25 +684,28 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
             simDummy.updateMatrix();
             pedMesh.setMatrixAt(i, simDummy.matrix);
+            pedMesh.setColorAt(i, ped.isInterior ? intCol : extCol);
           }
           pedMesh.instanceMatrix.needsUpdate = true;
+          if (pedMesh.instanceColor) pedMesh.instanceColor.needsUpdate = true;
         }
 
         if (tramMesh) {
-          const hideTrams = curDeck !== 'all' && curDeck !== 1;
           let inst = 0;
           for (const tram of sim.trams) {
+            const hideThis = curDeck !== 'all' && curDeck !== tram.deck;
             for (const carOff of [-0.14, 0.14]) {
-              const cx = hideTrams ? null : mapCutSector(tram.sector + carOff);
+              const sPos =
+                tram.minSector != null
+                  ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff))
+                  : tram.sector + carOff;
+              const cx = hideThis ? null : mapCutSector(sPos);
               if (cx == null) {
                 simDummy.scale.set(0, 0, 0);
               } else {
-                const lane = 3 + tram.laneOffset;
-                simDummy.position.set(
-                  cx,
-                  deckH * 0.3,
-                  -totalZ / 2 + (lane + 0.5) * lanePitch
-                );
+                const lane = tram.lane + tram.laneOffset;
+                const cy = (tram.deck - 1) * (deckH + explodeY) + deckH * 0.3;
+                simDummy.position.set(cx, cy, -totalZ / 2 + (lane + 0.5) * lanePitch);
                 simDummy.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
                 simDummy.scale.set(1, 1, 1);
               }
@@ -823,10 +843,13 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const nextAnchors: LabelAnchor3D[] = [];
     const nextRimMarkers: RimMarker3D[] = [];
 
+    const hasSelection = selectedLocationId != null;
+    const selectionOutlineColor = isDark ? 0xfbbf24 : 0xd97706;
+
     // Pool MeshStandardMaterials by (type, selection, activeDeck, atrium, artery) to avoid 100+ duplicate shaders
     const blockMatPool = new Map<string, THREE.MeshStandardMaterial>();
     const getBlockMat = (
-      color3d: number,
+      color3d: string | number,
       isSel: boolean,
       isOnActiveDeck: boolean,
       isAtrium: boolean,
@@ -836,36 +859,47 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const key = `${color3d}:${isSel ? 1 : 0}:${isOnActiveDeck ? 1 : 0}:${isAtrium ? 1 : 0}:${isArtery ? 1 : 0}:${cutaway ? 1 : 0}`;
       const existing = blockMatPool.get(key);
       if (existing) return existing;
+      const baseOpacity = !isOnActiveDeck
+        ? 0.05
+        : isSel
+          ? 0.68
+          : isAtrium
+            ? hasSelection
+              ? 0.11
+              : cutaway
+                ? 0.24
+                : 0.26
+            : isArtery
+              ? hasSelection
+                ? 0.32
+                : 0.48
+              : hasSelection
+                ? 0.14
+                : cutaway
+                  ? 0.38
+                  : 0.4;
       const mat = new THREE.MeshStandardMaterial({
         color:
           isSel && isOnActiveDeck
-            ? new THREE.Color(color3d).lerp(new THREE.Color(0xffffff), 0.25)
+            ? new THREE.Color(color3d).lerp(new THREE.Color(0xffffff), 0.22)
             : color3d,
         transparent: true,
-        opacity: !isOnActiveDeck
-          ? 0.06
-          : isSel
-            ? 0.62
-            : isAtrium
-              ? cutaway
-                ? 0.24
-                : 0.26
-              : isArtery
-                ? 0.48
-                : cutaway
-                  ? 0.38
-                  : 0.4,
+        opacity: baseOpacity,
         depthWrite: false,
         side: isArtery ? THREE.DoubleSide : THREE.FrontSide,
         emissive: isSel && isOnActiveDeck ? new THREE.Color(color3d) : new THREE.Color(0x000000),
-        emissiveIntensity: isSel && isOnActiveDeck ? 0.28 : 0,
-        roughness: isSel ? 0.35 : cutaway ? 0.55 : 0.6,
+        emissiveIntensity: isSel && isOnActiveDeck ? 0.34 : 0,
+        roughness: isSel ? 0.32 : cutaway ? 0.55 : 0.6,
         metalness: 0.05,
       });
       blockMatPool.set(key, mat);
       return mat;
     };
-    const tunnelCasingMat = new THREE.LineBasicMaterial({ color: isDark ? 0xe2e8f0 : 0x0f172a });
+    const tunnelCasingMat = new THREE.LineBasicMaterial({
+      color: isDark ? 0xe2e8f0 : 0x0f172a,
+      transparent: true,
+      opacity: hasSelection ? 0.35 : 0.85,
+    });
 
     // Bind to shared traffic simulation instance (pedestrians, trams, spoke elevators)
     const sim = trafficSim.simRef.current;
@@ -890,7 +924,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const edgeFrontDefault = new THREE.LineBasicMaterial({
       color: isDark ? 0xcbd5e1 : 0x0f172a,
       transparent: true,
-      opacity: isDark ? 0.62 : 0.72,
+      opacity: hasSelection ? (isDark ? 0.24 : 0.26) : isDark ? 0.62 : 0.72,
       depthTest: true,
       depthFunc: THREE.LessEqualDepth,
       depthWrite: false,
@@ -898,23 +932,23 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const edgeBackDefault = new THREE.LineBasicMaterial({
       color: isDark ? 0x64748b : 0x334155,
       transparent: true,
-      opacity: isDark ? 0.14 : 0.15,
+      opacity: hasSelection ? 0.06 : isDark ? 0.14 : 0.15,
       depthTest: true,
       depthFunc: THREE.GreaterDepth,
       depthWrite: false,
     });
     const edgeFrontSelected = new THREE.LineBasicMaterial({
-      color: highlightColor,
+      color: selectionOutlineColor,
       transparent: true,
-      opacity: 0.98,
+      opacity: 1.0,
       depthTest: true,
       depthFunc: THREE.LessEqualDepth,
       depthWrite: false,
     });
     const edgeBackSelected = new THREE.LineBasicMaterial({
-      color: highlightColor,
+      color: selectionOutlineColor,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.4,
       depthTest: true,
       depthFunc: THREE.GreaterDepth,
       depthWrite: false,
@@ -1156,7 +1190,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         );
         const cage = new THREE.LineSegments(
           new THREE.EdgesGeometry(geo),
-          new THREE.LineBasicMaterial({ color: highlightColor })
+          new THREE.LineBasicMaterial({
+            color: highlightColor,
+            transparent: true,
+            opacity: hasSelection ? 0.26 : 0.65,
+          })
         );
         group.add(cage);
       }
@@ -1319,8 +1357,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const isSel = loc.id === selectedLocationId;
         const isArtery = loc.layer === 'artery';
         const isTransverse = isTransverseArtery(loc);
-        const isAtrium = loc.layer === 'atrium';
-        const isOnActiveDeck = locationCoversDeck(loc, activeDeck);
+        const isAtrium = isOpenSpace(loc);
+        const matchesFilter = !typeFilter || isArtery || loc.type === typeFilter || isSel;
+        const isOnActiveDeck = locationCoversDeck(loc, activeDeck) && matchesFilter;
 
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
@@ -1856,12 +1895,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               opacity: 0.55,
             });
             const coreMat = new THREE.MeshStandardMaterial({
-              color: 0xf59e0b,
-              emissive: 0xf59e0b,
-              emissiveIntensity: 0.35,
+              color: 0x38bdf8,
+              emissive: 0x0284c7,
+              emissiveIntensity: 0.3,
               transparent: true,
-              opacity: 0.85,
-              roughness: 0.35,
+              opacity: 0.62,
+              roughness: 0.28,
             });
             const corridorMat = new THREE.MeshStandardMaterial({
               color: 0x38bdf8,
@@ -2320,12 +2359,22 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
         const tramGeo = new THREE.BoxGeometry(0.24, 0.62, 0.22);
         const tramMat = new THREE.MeshStandardMaterial({
-          color: 0xef4444,
-          emissive: 0xdc2626,
-          emissiveIntensity: 0.35,
+          color: 0xffffff,
           roughness: 0.35,
         });
         const tramMesh = new THREE.InstancedMesh(tramGeo, tramMat, sim.trams.length * 2);
+        {
+          let tci = 0;
+          const cPass = new THREE.Color(0xef4444);
+          const cCargo = new THREE.Color(0xf97316);
+          const cSec = new THREE.Color(0x0ea5e9);
+          for (const tram of sim.trams) {
+            const col = tram.kind === 'secondary' ? cSec : tram.kind === 'cargo' ? cCargo : cPass;
+            tramMesh.setColorAt(tci++, col);
+            tramMesh.setColorAt(tci++, col);
+          }
+          if (tramMesh.instanceColor) tramMesh.instanceColor.needsUpdate = true;
+        }
         tramMesh.renderOrder = 3;
         tramMesh.frustumCulled = false;
         group.add(tramMesh);
@@ -2405,13 +2454,17 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         group.add(gridWire);
       }
 
-      // Highlight active center sector column
+      // Highlight active center sector column (dimmed when a building is selected, matching Full Ring)
       {
         const totalY = 4 * deckH + 3 * explodeY;
         const hlGeo = new THREE.BoxGeometry(secW, totalY + 0.3, totalZ + 0.2);
         const hlWire = new THREE.LineSegments(
           new THREE.EdgesGeometry(hlGeo),
-          new THREE.LineBasicMaterial({ color: highlightColor })
+          new THREE.LineBasicMaterial({
+            color: highlightColor,
+            transparent: true,
+            opacity: selectedLocationId ? 0.26 : 0.85,
+          })
         );
         hlWire.position.set(0, totalY / 2, 0);
         group.add(hlWire);
@@ -2436,8 +2489,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const isSel = loc.id === selectedLocationId;
         const isArtery = loc.layer === 'artery';
         const isTransverse = isTransverseArtery(loc);
-        const isAtrium = loc.layer === 'atrium';
-        const isOnActiveDeck = locationCoversDeck(loc, activeDeck);
+        const isAtrium = isOpenSpace(loc);
+        const matchesFilter = !typeFilter || isArtery || loc.type === typeFilter || isSel;
+        const isOnActiveDeck = locationCoversDeck(loc, activeDeck) && matchesFilter;
 
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
@@ -2859,8 +2913,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               opacity: 0.55,
             });
             const coreMat = new THREE.MeshStandardMaterial({
-              color: 0xf59e0b,
-              emissive: 0xf59e0b,
+              color: 0x38bdf8,
+              emissive: 0x0284c7,
               emissiveIntensity: 0.25,
               transparent: true,
               opacity: 0.45,
@@ -2868,7 +2922,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               depthWrite: false,
             });
             const coreEdgeMat = new THREE.LineBasicMaterial({
-              color: 0xf59e0b,
+              color: 0x0284c7,
               transparent: true,
               opacity: 0.85,
             });
@@ -3240,12 +3294,22 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
         const tramGeo = new THREE.BoxGeometry(0.24, 0.65, 0.24);
         const tramMat = new THREE.MeshStandardMaterial({
-          color: 0xef4444,
-          emissive: 0xdc2626,
-          emissiveIntensity: 0.35,
+          color: 0xffffff,
           roughness: 0.35,
         });
         const tramMesh = new THREE.InstancedMesh(tramGeo, tramMat, sim.trams.length * 2);
+        {
+          let tci = 0;
+          const cPass = new THREE.Color(0xef4444);
+          const cCargo = new THREE.Color(0xf97316);
+          const cSec = new THREE.Color(0x0ea5e9);
+          for (const tram of sim.trams) {
+            const col = tram.kind === 'secondary' ? cSec : tram.kind === 'cargo' ? cCargo : cPass;
+            tramMesh.setColorAt(tci++, col);
+            tramMesh.setColorAt(tci++, col);
+          }
+          if (tramMesh.instanceColor) tramMesh.instanceColor.needsUpdate = true;
+        }
         tramMesh.renderOrder = 3;
         tramMesh.frustumCulled = false;
         group.add(tramMesh);
@@ -3272,6 +3336,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     showConnections,
     connections,
     trafficSim.version,
+    typeFilter,
     theme,
   ]);
 
@@ -3476,9 +3541,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             </text>
           ))}
 
-          {/* Viewport-culled, faded stick-and-balloon callouts */}
+          {/* Viewport-culled, faded stick-and-balloon callouts (active sorted last for top z-order) */}
           {labelMode === 'balloons' &&
-            overlayItems.map((item) => {
+            [...overlayItems]
+              .sort((a, b) => {
+                const aAct = a.id === selectedLocationId || a.id === hoveredBalloonId ? 1 : 0;
+                const bAct = b.id === selectedLocationId || b.id === hoveredBalloonId ? 1 : 0;
+                return aAct - bAct;
+              })
+              .map((item) => {
               const active = item.id === selectedLocationId || item.id === hoveredBalloonId;
               return (
                 <g
@@ -3497,20 +3568,24 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                   <polyline
                     points="0,0 0,0 0,0"
                     fill="none"
-                    stroke={active ? 'var(--accent)' : item.color}
-                    strokeWidth={active ? 1.9 : 1.0}
-                    strokeOpacity={active ? 1 : 0.28}
+                    stroke={active ? '#f59e0b' : item.color}
+                    strokeWidth={active ? 2.2 : 1.0}
+                    strokeOpacity={active ? 1 : selectedLocationId ? 0.16 : 0.28}
                     pointerEvents="none"
                   />
                   <circle
                     cx={0}
                     cy={0}
-                    r={item.isMarker ? 2.6 : 2.1}
-                    fill={active ? 'var(--accent)' : item.color}
-                    fillOpacity={active ? 1 : 0.7}
+                    r={item.isMarker ? 2.6 : active ? 2.8 : 2.1}
+                    fill={active ? '#f59e0b' : item.color}
+                    fillOpacity={active ? 1 : selectedLocationId ? 0.35 : 0.7}
                     pointerEvents="none"
                   />
-                  <g data-pill="true" transform="translate(0, 0)">
+                  <g
+                    data-pill="true"
+                    transform="translate(0, 0)"
+                    opacity={selectedLocationId && !active ? 0.48 : 1}
+                  >
                     <rect
                       x={0}
                       y={0}
@@ -3518,9 +3593,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                       height={OVERLAY_PILL_H}
                       rx={8}
                       fill={active ? item.color : 'var(--bg-panel)'}
-                      fillOpacity={active ? 0.96 : 0.88}
-                      stroke={active ? 'var(--ink)' : item.color}
-                      strokeWidth={active ? 1.6 : 1.15}
+                      fillOpacity={active ? 0.98 : 0.88}
+                      stroke={active ? '#f59e0b' : item.color}
+                      strokeWidth={active ? 2.0 : 1.15}
                     />
                     <text
                       x={item.pillW / 2}

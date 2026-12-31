@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONNECTION_RULES, planWalkingConnections } from './connections';
+import {
+  DEFAULT_CONNECTION_RULES,
+  computeConnectivityAudit,
+  planWalkingConnections,
+} from './connections';
 import type { StationLocation } from '../types/station';
 
 function makeLoc(overrides: Partial<StationLocation>): StationLocation {
@@ -149,5 +153,81 @@ describe('planWalkingConnections', () => {
     expect(lift).toBeDefined();
     expect(lift!.deck).toBe(2);
     expect(lift!.deckTo).toBe(1);
+  });
+
+  it('treats walkway bridges and walkway structures as walkable backbone for adjacent buildings', () => {
+    const bridgeWalk = makeLoc({
+      id: 'bridge-11',
+      name: 'Bridge 11',
+      type: 'walkway',
+      layer: 'bridge',
+      sectorStart: 11,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'D',
+      deckStart: 3,
+      deckEnd: 3,
+    });
+    const adjacentShop = makeLoc({
+      id: 'shop-11',
+      name: 'Shop 11',
+      type: 'commercial',
+      layer: 'structure',
+      sectorStart: 11,
+      sectorEnd: 11,
+      laneStart: 'E',
+      laneEnd: 'E',
+      deckStart: 3,
+      deckEnd: 3,
+    });
+
+    const conns = planWalkingConnections([bridgeWalk, adjacentShop], DEFAULT_CONNECTION_RULES);
+    const link = conns.find(
+      (c) => c.kind === 'direct' && c.fromId === 'shop-11' && c.toId === 'bridge-11'
+    );
+    expect(link).toBeDefined();
+  });
+
+  it('audits transitive reachability and flags isolated buildings when lifts are disabled', () => {
+    const walkway = makeLoc({
+      id: 'blvd',
+      type: 'walkway',
+      layer: 'artery',
+      sectorStart: 1,
+      sectorEnd: 48,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1,
+      deckEnd: 1,
+    });
+    const shop = makeLoc({
+      id: 'shop-d1',
+      type: 'commercial',
+      sectorStart: 5,
+      sectorEnd: 5,
+      laneStart: 'B',
+      laneEnd: 'B',
+      deckStart: 1,
+      deckEnd: 1,
+    });
+    const isolatedD2 = makeLoc({
+      id: 'iso-d2',
+      type: 'diplomatic',
+      sectorStart: 20,
+      sectorEnd: 20,
+      laneStart: 'F',
+      laneEnd: 'F',
+      deckStart: 2,
+      deckEnd: 2,
+    });
+    const rulesNoLifts = { ...DEFAULT_CONNECTION_RULES, allowVerticalLifts: false };
+    const locs = [walkway, shop, isolatedD2];
+    const conns = planWalkingConnections(locs, rulesNoLifts);
+    const audit = computeConnectivityAudit(locs, conns, rulesNoLifts);
+
+    expect(audit.totalBuildings).toBe(2);
+    expect(audit.reachableCount).toBe(1);
+    expect(audit.isolatedIds.has('iso-d2')).toBe(true);
+    expect(audit.isolatedIds.has('shop-d1')).toBe(false);
   });
 });

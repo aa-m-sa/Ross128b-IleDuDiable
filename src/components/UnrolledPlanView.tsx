@@ -6,6 +6,7 @@ import {
   STATION_SPECS,
   type Deck,
   type Lane,
+  type LocationType,
   type StationLocation,
 } from '../types/station';
 import { SvgScaleBar } from './SvgScaleBar';
@@ -48,12 +49,14 @@ interface UnrolledPlanViewProps {
   showMarkers: boolean;
   selectedLocationId: string | null;
   activeSector: number;
+  pinnedSector: number;
+  typeFilter?: LocationType | null;
   onSelectLocation: (id: string | null) => void;
   onHoverSector: (sector: number | null) => void;
   onPinSector: (sector: number) => void;
   onDragCreate: (sel: DragSelection) => void;
   onPlaceMarker: (sector: number, lane: Lane) => void;
-  svgRef?: React.RefObject<SVGSVGElement | null>;
+  svgRef?: React.RefObject<SVGSVGElement>;
 }
 
 const CELL_W_SPLIT = 36;
@@ -101,7 +104,7 @@ function placeBalloonsForSide(
 ): PlacedBalloon[] {
   if (items.length === 0) return [];
   const sorted = [...items].sort((a, b) => a.anchorX - b.anchorX || a.shortLabel.localeCompare(b.shortLabel));
-  const rowRightEdges: number[] = [-Infinity, -Infinity, -Infinity];
+  const rowRightEdges: number[] = [-Infinity, -Infinity, -Infinity, -Infinity];
 
   return sorted.map((it) => {
     const half = it.pillW / 2;
@@ -169,6 +172,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   showMarkers,
   selectedLocationId,
   activeSector,
+  pinnedSector,
+  typeFilter = null,
   onSelectLocation,
   onHoverSector,
   onPinSector,
@@ -179,6 +184,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
   const [pinnedCell, setPinnedCell] = useState<{ sector: number; lIdx: number } | null>(null);
+  const [balloonScope, setBalloonScope] = useState<'nearby' | 'all' | 'selected'>('nearby');
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = drag;
   const simLayerRef = useRef<SVGGElement | null>(null);
@@ -243,16 +249,22 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     });
 
     const tramEls: SVGRectElement[] = [];
-    for (let i = 0; i < simInit.trams.length * 2; i++) {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '8');
-      r.setAttribute('height', '3.8');
-      r.setAttribute('rx', '1.2');
-      r.setAttribute('fill', '#ef4444');
-      r.setAttribute('stroke', '#7f1d1d');
-      r.setAttribute('stroke-width', '0.6');
-      g.appendChild(r);
-      tramEls.push(r);
+    for (const tram of simInit.trams) {
+      const fill =
+        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
+      const stroke =
+        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
+      for (let cIdx = 0; cIdx < 2; cIdx++) {
+        const r = document.createElementNS(SVG_NS, 'rect');
+        r.setAttribute('width', tram.kind === 'secondary' ? '7' : '8');
+        r.setAttribute('height', '3.8');
+        r.setAttribute('rx', '1.2');
+        r.setAttribute('fill', fill);
+        r.setAttribute('stroke', stroke);
+        r.setAttribute('stroke-width', '0.6');
+        g.appendChild(r);
+        tramEls.push(r);
+      }
     }
 
     const elevEls: SVGRectElement[] = simInit.spokeElevators.map(() => {
@@ -282,7 +294,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
-        const pt = sim.getPedestrianPoint(sim.pedestrians[i]);
+        const ped = sim.pedestrians[i];
+        const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
         if (activeDeck !== 'all' && Math.round(pt.deck) !== activeDeck) {
           el.setAttribute('visibility', 'hidden');
@@ -295,21 +308,26 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
           el.setAttribute('visibility', 'visible');
           el.setAttribute('cx', pos[0].toFixed(1));
           el.setAttribute('cy', pos[1].toFixed(1));
+          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+          el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
         }
       }
 
-      const showTrams = showArteries && (activeDeck === 'all' || activeDeck === 1);
       let tIdx = 0;
       for (const tram of sim.trams) {
+        const showThisTram = showArteries && (activeDeck === 'all' || activeDeck === tram.deck);
         for (const carOff of [-0.14, 0.14]) {
           const el = tramEls[tIdx++];
           if (!el) continue;
-          if (!showTrams) {
+          if (!showThisTram) {
             el.setAttribute('visibility', 'hidden');
             continue;
           }
-          const sCar = ((tram.sector + carOff * tram.dir - 1 + 48) % 48) + 1;
-          const pos = mapPoint(sCar, 3 + tram.laneOffset);
+          const sCar =
+            tram.minSector != null
+              ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
+              : ((tram.sector + carOff * tram.dir - 1 + 48) % 48) + 1;
+          const pos = mapPoint(sCar, tram.lane + tram.laneOffset);
           if (!pos) {
             el.setAttribute('visibility', 'hidden');
           } else {
@@ -467,6 +485,36 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
         onHoverSector(null);
       }}
     >
+      {useBalloons && (
+        <div className="unrolled-balloon-bar">
+          <span className="axial-scope-label">
+            Balloons (S{String(pinnedSector).padStart(2, '0')}):
+          </span>
+          <div className="segmented" title="Control which 2D callout balloons are shown">
+            <button
+              type="button"
+              className={balloonScope === 'nearby' ? 'active' : ''}
+              onClick={() => setBalloonScope('nearby')}
+            >
+              ±3 Sec
+            </button>
+            <button
+              type="button"
+              className={balloonScope === 'selected' ? 'active' : ''}
+              onClick={() => setBalloonScope('selected')}
+            >
+              Selected
+            </button>
+            <button
+              type="button"
+              className={balloonScope === 'all' ? 'active' : ''}
+              onClick={() => setBalloonScope('all')}
+            >
+              All
+            </button>
+          </div>
+        </div>
+      )}
       <svg
         ref={svgRef}
         viewBox={`0 0 ${totalW} ${totalH}`}
@@ -590,10 +638,13 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                   const hatchUrl =
                     style.hatch && style.hatch !== 'none' ? `url(#hatch-${style.hatch})` : undefined;
 
+                  const isHighlighted = isSelected || hoveredLocId === loc.id;
+                  const isDimmedByFilter = Boolean(typeFilter && loc.type !== typeFilter && !isHighlighted);
                   return (
                     <g
                       key={`${loc.id}-${segIdx}`}
-                      className={`svg-location-block ${isSelected || hoveredLocId === loc.id ? 'is-selected' : ''}`}
+                      className={`svg-location-block ${isHighlighted ? 'is-selected' : ''}`}
+                      opacity={isDimmedByFilter ? 0.16 : 1}
                       pointerEvents={toolMode === 'marker' || drag ? 'none' : undefined}
                       onMouseDown={(e) => {
                         if (e.button !== 0 || toolMode !== 'block') return;
@@ -624,9 +675,9 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                         width={Math.max(2, w - 2)}
                         height={Math.max(2, h - 2)}
                         fill={style.fill}
-                        stroke={style.stroke}
-                        strokeWidth={isSelected || hoveredLocId === loc.id ? 2.4 : 1.3}
-                        strokeDasharray={loc.layer === 'atrium' ? '4 2' : undefined}
+                        stroke={isHighlighted ? '#f59e0b' : style.stroke}
+                        strokeWidth={isHighlighted ? 2.6 : 1.3}
+                        strokeDasharray={loc.layer === 'atrium' || loc.type === 'open_area' ? '4 2' : undefined}
                         rx={2}
                       />
                       {hatchUrl && (
@@ -886,22 +937,18 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                                 strokeWidth={1.1}
                                 strokeDasharray="3 2"
                               />
-                              {/* Entry / exit tunnel portals */}
-                              <line
-                                x1={rx1}
-                                y1={yLine - 6}
-                                x2={rx1}
-                                y2={yLine + 6}
+                              {/* Entry / exit modular tunnel portal brackets ([  ]) */}
+                              <polyline
+                                points={`${rx1 + 3.5},${yLine - 6} ${rx1},${yLine - 6} ${rx1},${yLine + 6} ${rx1 + 3.5},${yLine + 6}`}
+                                fill="none"
                                 stroke="var(--ink)"
-                                strokeWidth={1.6}
+                                strokeWidth={1.7}
                               />
-                              <line
-                                x1={rx2}
-                                y1={yLine - 6}
-                                x2={rx2}
-                                y2={yLine + 6}
+                              <polyline
+                                points={`${rx2 - 3.5},${yLine - 6} ${rx2},${yLine - 6} ${rx2},${yLine + 6} ${rx2 - 3.5},${yLine + 6}`}
+                                fill="none"
                                 stroke="var(--ink)"
-                                strokeWidth={1.6}
+                                strokeWidth={1.7}
                               />
                             </g>
                           );
@@ -1343,11 +1390,23 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 );
               })()}
 
-              {/* Stick-and-Balloon Callouts (Short Names) */}
+              {/* Stick-and-Balloon Callouts (Short Names, pinnedSector-scoped + amber spotlight + active-on-top) */}
               {useBalloons && (() => {
                 const topAnchors: BalloonAnchor[] = [];
                 const bottomAnchors: BalloonAnchor[] = [];
                 const markerCellCounts = new Map<string, number>();
+
+                const inBalloonScope = (locId: string, locType: LocationType, midSec: number) => {
+                  if (locId === selectedLocationId || locId === hoveredLocId) return true;
+                  if (typeFilter && locType !== typeFilter) return false;
+                  if (balloonScope === 'selected') return false;
+                  if (balloonScope === 'nearby') {
+                    let dSec = Math.abs(midSec - pinnedSector);
+                    dSec = Math.min(dSec, 48 - dSec);
+                    return dSec <= 3;
+                  }
+                  return true;
+                };
 
                 for (const loc of visibleLocations.structures) {
                   const lanes = expandLanes(loc.laneStart, loc.laneEnd);
@@ -1364,6 +1423,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                     const visS = Math.max(segS, strip.start);
                     const visE = Math.min(segE, strip.end);
                     if (visS > visE) continue;
+                    const midSec = Math.round((visS + visE) / 2);
+                    if (!inBalloonScope(loc.id, loc.type, midSec)) continue;
                     const ax = ((visS + visE + 1) / 2 - strip.start) * cellW;
                     const ay =
                       side === 'top' ? lStart * CELL_H + 5 : (lEnd + 1) * CELL_H - 5;
@@ -1388,6 +1449,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 for (const loc of visibleLocations.markers) {
                   const sec = loc.sectorStart;
                   if (sec == null || sec < strip.start || sec > strip.end) continue;
+                  if (!inBalloonScope(loc.id, loc.type, sec)) continue;
                   const lIdx = laneIndex(loc.laneStart);
                   if (lIdx < 0) continue;
 
@@ -1422,16 +1484,22 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 const placed = [
                   ...placeBalloonsForSide(topAnchors, stripW, stripH, 'top'),
                   ...placeBalloonsForSide(bottomAnchors, stripW, stripH, 'bottom'),
-                ];
+                ].sort((a, b) => {
+                  const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
+                  const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
+                  return aAct - bAct;
+                });
 
                 return (
                   <g className="svg-balloons-layer">
                     {placed.map((b, i) => {
                       const active = b.id === selectedLocationId || b.id === hoveredLocId;
+                      const dimmed = Boolean(selectedLocationId && !active);
                       return (
                         <g
                           key={`bln-${b.id}-${i}`}
                           className={`svg-balloon ${active ? 'is-active' : ''}`}
+                          opacity={dimmed ? 0.42 : 1}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectLocation(b.id);
@@ -1446,17 +1514,17 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                           <polyline
                             points={`${b.anchorX},${b.anchorY} ${b.anchorX},${b.elbowY} ${b.bx},${b.by}`}
                             fill="none"
-                            stroke={active ? 'var(--accent)' : b.color}
-                            strokeWidth={active ? 1.8 : 1.0}
-                            strokeOpacity={active ? 1 : 0.72}
+                            stroke={active ? '#f59e0b' : b.color}
+                            strokeWidth={active ? 2.1 : 1.0}
+                            strokeOpacity={active ? 1 : 0.68}
                             className="svg-leader-stick"
                           />
                           {!b.isMarker && (
                             <circle
                               cx={b.anchorX}
                               cy={b.anchorY}
-                              r={2.1}
-                              fill={active ? 'var(--accent)' : b.color}
+                              r={active ? 2.8 : 2.1}
+                              fill={active ? '#f59e0b' : b.color}
                               pointerEvents="none"
                             />
                           )}
@@ -1467,8 +1535,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                             height={PILL_H}
                             rx={8}
                             fill={active ? b.color : 'var(--bg-canvas)'}
-                            stroke={active ? 'var(--ink)' : b.color}
-                            strokeWidth={active ? 1.8 : 1.3}
+                            stroke={active ? '#f59e0b' : b.color}
+                            strokeWidth={active ? 2.0 : 1.3}
                             className="svg-balloon-pill"
                           />
                           <text

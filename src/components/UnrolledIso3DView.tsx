@@ -7,6 +7,7 @@ import {
   SECTORS_COUNT,
   SPOKES,
   type Deck,
+  type LocationType,
   type StationLocation,
 } from '../types/station';
 import {
@@ -34,13 +35,14 @@ interface UnrolledIso3DViewProps {
   trafficSim: SharedTrafficSim;
   showMarkers: boolean;
   selectedLocationId: string | null;
+  typeFilter?: LocationType | null;
   activeSector: number;
   pinnedSector: number;
   onChangeDeck: (deck: Deck | 'all') => void;
   onSelectLocation: (id: string | null) => void;
   onHoverSector: (sector: number | null) => void;
   onPinSector: (sector: number) => void;
-  svgRef?: React.RefObject<SVGSVGElement | null>;
+  svgRef?: React.RefObject<SVGSVGElement>;
 }
 
 type StripRange = '1-24' | '25-48' | 'window';
@@ -62,6 +64,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
   trafficSim,
   showMarkers,
   selectedLocationId,
+  typeFilter = null,
   activeSector,
   pinnedSector,
   onChangeDeck,
@@ -136,16 +139,22 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     });
 
     const tramEls: SVGRectElement[] = [];
-    for (let i = 0; i < simInit.trams.length * 2; i++) {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '8');
-      r.setAttribute('height', '3.6');
-      r.setAttribute('rx', '1.1');
-      r.setAttribute('fill', '#ef4444');
-      r.setAttribute('stroke', '#7f1d1d');
-      r.setAttribute('stroke-width', '0.6');
-      g.appendChild(r);
-      tramEls.push(r);
+    for (const tram of simInit.trams) {
+      const fill =
+        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
+      const stroke =
+        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
+      for (let cIdx = 0; cIdx < 2; cIdx++) {
+        const r = document.createElementNS(SVG_NS, 'rect');
+        r.setAttribute('width', tram.kind === 'secondary' ? '7' : '8');
+        r.setAttribute('height', '3.6');
+        r.setAttribute('rx', '1.1');
+        r.setAttribute('fill', fill);
+        r.setAttribute('stroke', stroke);
+        r.setAttribute('stroke-width', '0.6');
+        g.appendChild(r);
+        tramEls.push(r);
+      }
     }
 
     const elevEls: SVGRectElement[] = simInit.spokeElevators.map(() => {
@@ -173,7 +182,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
 
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
-        const pt = sim.getPedestrianPoint(sim.pedestrians[i]);
+        const ped = sim.pedestrians[i];
+        const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
         const u = sectorToU(pt.sector);
         if (u === null) {
@@ -185,6 +195,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
         el.setAttribute('visibility', 'visible');
         el.setAttribute('cx', px.toFixed(1));
         el.setAttribute('cy', py.toFixed(1));
+        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+        el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
         el.setAttribute('opacity', onFocused ? '0.95' : '0.24');
       }
 
@@ -197,15 +209,18 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
             el.setAttribute('visibility', 'hidden');
             continue;
           }
-          const sCar = ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
+          const sCar =
+            tram.minSector != null
+              ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
+              : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
           const u = sectorToU(sCar);
           if (u === null) {
             el.setAttribute('visibility', 'hidden');
             continue;
           }
-          const [tx, ty] = project(u, 3.5 + tram.laneOffset, 0, 2.5);
+          const [tx, ty] = project(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
           el.setAttribute('visibility', 'visible');
-          el.setAttribute('opacity', focusedDeck === 1 ? '1' : '0.32');
+          el.setAttribute('opacity', focusedDeck === tram.deck ? '1' : '0.32');
           el.setAttribute(
             'transform',
             `translate(${tx.toFixed(1)},${ty.toFixed(1)}) rotate(${tramTiltDeg.toFixed(1)}) translate(-4,-1.8)`
@@ -241,8 +256,13 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
 
   // Split visible ring locations
   const ringLocations = useMemo(
-    () => locations.filter((l) => l.zone === 'ring'),
-    [locations]
+    () =>
+      locations.filter(
+        (l) =>
+          l.zone === 'ring' &&
+          (!typeFilter || l.layer === 'artery' || l.type === typeFilter || l.id === selectedLocationId)
+      ),
+    [locations, typeFilter, selectedLocationId]
   );
 
   // Extract contiguous index runs [u0, u1] within the currently displayed sectors array
@@ -336,8 +356,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     // Place each side with strict 2D bounding-box non-overlap (stays directly above/below its sector)
     const placedBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
     const overlapsAny = (cx: number, cy: number, w: number) => {
-      const padX = 5;
-      const padY = 4;
+      const padX = 6;
+      const padY = 5;
       const x0 = cx - w / 2 - padX;
       const x1 = cx + w / 2 + padX;
       const y0 = cy - pillH / 2 - padY;
@@ -349,20 +369,20 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     };
 
     raw.sort((a, b) => a.uMid - b.uMid || a.shortLabel.localeCompare(b.shortLabel));
-    const dxOffsets = [0, -16, 16, -34, 34, -54, 54];
+    const dxOffsets = [0, -18, 18, -38, 38, -60, 60, -84, 84];
 
     return raw.map((item) => {
       const half = item.pillW / 2;
       const dir = item.side === 'top' ? -1 : 1;
-      const baseDist = item.side === 'top' ? 24 : 28;
+      const baseDist = item.side === 'top' ? 28 : 34;
       let chosenX = Math.max(half + 6, Math.min(totalW - half - 6, item.edgeX));
       let chosenY = item.edgeY + dir * baseDist;
       let found = false;
 
-      for (let tier = 0; tier < 6 && !found; tier++) {
+      for (let tier = 0; tier < 7 && !found; tier++) {
         const candY = Math.max(
           14,
-          Math.min(totalH - 14, item.edgeY + dir * (baseDist + tier * 20))
+          Math.min(totalH - 14, item.edgeY + dir * (baseDist + tier * 22))
         );
         for (const dx of dxOffsets) {
           const candX = Math.max(half + 6, Math.min(totalW - half - 6, item.edgeX + dx));
@@ -632,8 +652,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
                             />
                           )}
                           <text
-                            x={p1[0]}
-                            y={p1[1] + 22}
+                            x={p0[0]}
+                            y={p0[1] - 10}
                             textAnchor="middle"
                             className="svg-spoke-label"
                           >
@@ -682,11 +702,12 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
                     const t2 = project(u1 + 1, v1, deckIdx, h);
                     const t3 = project(u0, v1, deckIdx, h);
 
+                    const hasSel = selectedLocationId != null;
                     return (
                       <g
                         key={`iso-b-${loc.id}-${rIdx}`}
                         className="svg-location-block"
-                        opacity={isFocused ? 1 : 0.82}
+                        opacity={isHighlighted ? 1 : isFocused ? (hasSel ? 0.32 : 1) : 0.85}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectLocation(loc.id);
@@ -703,24 +724,24 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
                         <polygon
                           points={polyPts([b0, b3, t3, t0])}
                           fill={style.fill}
-                          stroke={isHighlighted ? 'var(--accent)' : style.stroke}
-                          strokeWidth={isSel || isHighlighted ? 1.8 : 1.0}
-                          fillOpacity={0.85}
+                          stroke={isHighlighted ? '#f59e0b' : style.stroke}
+                          strokeWidth={isSel || isHighlighted ? 2.4 : 1.0}
+                          fillOpacity={isHighlighted ? 0.96 : 0.85}
                         />
                         {/* Front-bottom face (v1, u0 -> u1+1) */}
                         <polygon
                           points={polyPts([b3, b2, t2, t3])}
                           fill={style.fill}
-                          stroke={isHighlighted ? 'var(--accent)' : style.stroke}
-                          strokeWidth={isSel || isHighlighted ? 1.8 : 1.0}
+                          stroke={isHighlighted ? '#f59e0b' : style.stroke}
+                          strokeWidth={isSel || isHighlighted ? 2.4 : 1.0}
                           fillOpacity={1}
                         />
                         {/* Top face (lighter) */}
                         <polygon
                           points={polyPts([t0, t1, t2, t3])}
                           fill={style.fill}
-                          stroke={isHighlighted ? 'var(--accent)' : style.stroke}
-                          strokeWidth={isHighlighted ? 2.1 : 1.2}
+                          stroke={isHighlighted ? '#f59e0b' : style.stroke}
+                          strokeWidth={isHighlighted ? 2.6 : 1.2}
                           strokeDasharray={loc.layer === 'atrium' ? '4 2' : undefined}
                         />
                         {isFocused && labelMode === 'inline' && (u1 - u0 + 1) * STEP_U >= 42 && (
@@ -967,62 +988,70 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
           {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators) */}
           <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
 
-          {/* Focused-deck-only Stick-and-Balloon Short-Name Callouts */}
-          {focusedBalloons.map((b) => {
-            const active = b.id === selectedLocationId || b.id === hoveredLocId;
-            return (
-              <g
-                key={`iso-bln-${b.id}`}
-                className={`svg-balloon ${active ? 'is-active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectLocation(b.id);
-                  onPinSector(b.sector);
-                }}
-                onMouseEnter={() => {
-                  setHoveredLocId(b.id);
-                  onHoverSector(b.sector);
-                }}
-                onMouseLeave={() => setHoveredLocId(null)}
-              >
-                <polyline
-                  points={`${b.ax.toFixed(1)},${b.ay.toFixed(1)} ${b.edgeX.toFixed(1)},${b.edgeY.toFixed(1)} ${b.bx.toFixed(1)},${b.by.toFixed(1)}`}
-                  fill="none"
-                  stroke={active ? 'var(--accent)' : b.color}
-                  strokeWidth={active ? 1.9 : 1.0}
-                  strokeOpacity={active ? 1 : 0.42}
-                />
-                <circle
-                  cx={b.ax}
-                  cy={b.ay}
-                  r={2.2}
-                  fill={active ? 'var(--accent)' : b.color}
-                  pointerEvents="none"
-                />
-                <rect
-                  x={b.bx - b.pillW / 2}
-                  y={b.by - 8}
-                  width={b.pillW}
-                  height={16}
-                  rx={8}
-                  fill={active ? b.color : 'var(--bg-canvas)'}
-                  stroke={active ? 'var(--ink)' : b.color}
-                  strokeWidth={active ? 1.6 : 1.2}
-                />
-                <text
-                  x={b.bx}
-                  y={b.by + 3}
-                  textAnchor="middle"
-                  fill={active ? '#ffffff' : 'var(--ink)'}
-                  className="svg-balloon-num"
-                  pointerEvents="none"
+          {/* Focused-deck-only Stick-and-Balloon Short-Name Callouts (active rendered last on top) */}
+          {[...focusedBalloons]
+            .sort((a, b) => {
+              const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
+              const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
+              return aAct - bAct;
+            })
+            .map((b) => {
+              const active = b.id === selectedLocationId || b.id === hoveredLocId;
+              const dimmed = selectedLocationId != null && !active;
+              return (
+                <g
+                  key={`iso-bln-${b.id}`}
+                  className={`svg-balloon ${active ? 'is-active' : ''}`}
+                  opacity={dimmed ? 0.42 : 1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectLocation(b.id);
+                    onPinSector(b.sector);
+                  }}
+                  onMouseEnter={() => {
+                    setHoveredLocId(b.id);
+                    onHoverSector(b.sector);
+                  }}
+                  onMouseLeave={() => setHoveredLocId(null)}
                 >
-                  {b.shortLabel}
-                </text>
-                <title>{`${b.fullName} (${b.coords})`}</title>
-              </g>
-            );
-          })}
+                  <polyline
+                    points={`${b.ax.toFixed(1)},${b.ay.toFixed(1)} ${b.edgeX.toFixed(1)},${b.edgeY.toFixed(1)} ${b.bx.toFixed(1)},${b.by.toFixed(1)}`}
+                    fill="none"
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.3 : 1.0}
+                    strokeOpacity={active ? 1 : 0.36}
+                  />
+                  <circle
+                    cx={b.ax}
+                    cy={b.ay}
+                    r={active ? 3.0 : 2.2}
+                    fill={active ? '#f59e0b' : b.color}
+                    pointerEvents="none"
+                  />
+                  <rect
+                    x={b.bx - b.pillW / 2}
+                    y={b.by - 8}
+                    width={b.pillW}
+                    height={16}
+                    rx={8}
+                    fill={active ? b.color : 'var(--bg-canvas)'}
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.1 : 1.2}
+                  />
+                  <text
+                    x={b.bx}
+                    y={b.by + 3}
+                    textAnchor="middle"
+                    fill={active ? '#ffffff' : 'var(--ink)'}
+                    className="svg-balloon-num"
+                    pointerEvents="none"
+                  >
+                    {b.shortLabel}
+                  </text>
+                  <title>{`${b.fullName} (${b.coords})`}</title>
+                </g>
+              );
+            })}
         </svg>
       </div>
     </div>

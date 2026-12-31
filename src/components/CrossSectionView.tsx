@@ -8,8 +8,10 @@ import {
   SPOKES,
   STATION_SPECS,
   type Deck,
+  type LocationType,
   type StationLocation,
 } from '../types/station';
+import { SPOKE_D4_HUB_SECTORS } from '../utils/connections';
 import { SvgScaleBar } from './SvgScaleBar';
 import {
   expandDecks,
@@ -31,6 +33,7 @@ interface CrossSectionViewProps {
   trafficSim: SharedTrafficSim;
   sector: number;
   selectedLocationId: string | null;
+  typeFilter?: LocationType | null;
   onSelectLocation: (id: string | null) => void;
 }
 
@@ -98,6 +101,7 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
   trafficSim,
   sector,
   selectedLocationId,
+  typeFilter = null,
   onSelectLocation,
 }) => {
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
@@ -129,13 +133,19 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
       return c;
     });
 
-    const tramEls: SVGRectElement[] = simInit.trams.map(() => {
+    const tramEls: SVGRectElement[] = simInit.trams.map((tram) => {
       const r = document.createElementNS(SVG_NS, 'rect');
       r.setAttribute('width', '9');
       r.setAttribute('height', '6.5');
       r.setAttribute('rx', '1.5');
-      r.setAttribute('fill', '#ef4444');
-      r.setAttribute('stroke', '#7f1d1d');
+      r.setAttribute(
+        'fill',
+        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444'
+      );
+      r.setAttribute(
+        'stroke',
+        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d'
+      );
       r.setAttribute('stroke-width', '0.8');
       g.appendChild(r);
       return r;
@@ -166,7 +176,8 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
 
     return trafficSim.subscribe((sim) => {
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
-        const pt = sim.getPedestrianPoint(sim.pedestrians[i]);
+        const ped = sim.pedestrians[i];
+        const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
         if (sectorDist(pt.sector) > 0.55) {
           el.setAttribute('visibility', 'hidden');
@@ -177,6 +188,8 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
         el.setAttribute('visibility', 'visible');
         el.setAttribute('cx', px.toFixed(1));
         el.setAttribute('cy', py.toFixed(1));
+        el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
+        el.setAttribute('r', ped.isInterior ? '2.9' : '2.5');
       }
 
       for (let i = 0; i < tramEls.length && i < sim.trams.length; i++) {
@@ -186,8 +199,8 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
           el.setAttribute('visibility', 'hidden');
           continue;
         }
-        const tx = (3.5 + tram.laneOffset * 1.4) * CELL_W;
-        const ty = 3.74 * CELL_H;
+        const tx = (tram.lane + 0.5 + tram.laneOffset * 1.4) * CELL_W;
+        const ty = (4 - tram.deck + 0.74) * CELL_H;
         el.setAttribute('visibility', 'visible');
         el.setAttribute('x', (tx - 4.5).toFixed(1));
         el.setAttribute('y', (ty - 3.25).toFixed(1));
@@ -196,12 +209,11 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
       for (let i = 0; i < elevEls.length && i < sim.spokeElevators.length; i++) {
         const ev = sim.spokeElevators[i];
         const el = elevEls[i];
-        if (!spoke || ev.spokeAngleDeg !== spoke.angleDeg || ev.radialT < 0.72) {
+        if (!spoke || ev.spokeAngleDeg !== spoke.angleDeg || ev.radialT < 0.68) {
           el.setAttribute('visibility', 'hidden');
           continue;
         }
-        // Map radialT (0.76 = D4 top .. 1.0 = D1 bottom) across the 4-deck cross-section height
-        const deckFloat = Math.max(1, Math.min(4.2, 1 + ((1 - ev.radialT) / 0.16) * 2));
+        const deckFloat = Math.max(1, Math.min(4.2, 1 + ((1 - ev.radialT) / 0.28) * 3));
         const ex = 3 * CELL_W + ev.sideOffset * 32;
         const ey = (4 - deckFloat + 0.5) * CELL_H;
         el.setAttribute('visibility', 'visible');
@@ -426,28 +438,38 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
                   onMouseLeave={() => setHoveredLocId(null)}
                 >
                   {mode === 'tunnel' && (
-                    <rect
-                      x={bx - 2.5}
-                      y={by - 2.5}
-                      width={bw + 5}
-                      height={bh + 5}
-                      rx={3}
-                      fill="var(--bg-canvas)"
-                      fillOpacity={0.85}
-                      stroke="var(--ink)"
-                      strokeWidth={1.6}
-                    />
+                    <g pointerEvents="none">
+                      <rect
+                        x={bx - 3}
+                        y={by - 3}
+                        width={bw + 6}
+                        height={bh + 6}
+                        rx={3}
+                        fill="var(--bg-canvas)"
+                        fillOpacity={0.9}
+                        stroke="var(--ink)"
+                        strokeWidth={1.7}
+                      />
+                      {/* Modular portal rivets / bore frame corner brackets */}
+                      <line x1={bx - 5} y1={by - 3} x2={bx - 3} y2={by - 3} stroke="var(--ink)" strokeWidth={2.0} />
+                      <line x1={bx + bw + 3} y1={by - 3} x2={bx + bw + 5} y2={by - 3} stroke="var(--ink)" strokeWidth={2.0} />
+                    </g>
                   )}
                   {mode === 'underpass' && (
-                    <line
-                      x1={x + 4}
-                      y1={by - 3}
-                      x2={x + w - 4}
-                      y2={by - 3}
-                      stroke="var(--ink)"
-                      strokeWidth={2}
-                      strokeDasharray="3 2"
-                    />
+                    <g pointerEvents="none">
+                      {/* Open ground-level bridge colonnade / arcade pillars */}
+                      <line
+                        x1={x + 3}
+                        y1={by - 3}
+                        x2={x + w - 3}
+                        y2={by - 3}
+                        stroke="var(--ink)"
+                        strokeWidth={2}
+                        strokeDasharray="3 2"
+                      />
+                      <line x1={x + 5} y1={by - 3} x2={x + 5} y2={y + h - 2} stroke="var(--ink)" strokeWidth={1.4} strokeOpacity={0.65} />
+                      <line x1={x + w - 5} y1={by - 3} x2={x + w - 5} y2={y + h - 2} stroke="var(--ink)" strokeWidth={1.4} strokeOpacity={0.65} />
+                    </g>
                   )}
                   <rect
                     x={bx}
@@ -475,10 +497,12 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
               );
             }
 
+            const isDimmedByFilter = Boolean(typeFilter && loc.type !== typeFilter && !isSel);
             return (
               <g
                 key={loc.id}
                 className={`svg-xsec-block ${isSel ? 'is-selected' : ''}`}
+                opacity={isDimmedByFilter ? 0.18 : 1}
                 onClick={() => onSelectLocation(loc.id)}
                 onMouseEnter={() => setHoveredLocId(loc.id)}
                 onMouseLeave={() => setHoveredLocId(null)}
@@ -489,9 +513,9 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
                   width={Math.max(4, w - 4)}
                   height={Math.max(4, h - 4)}
                   fill={style.fill}
-                  stroke={style.stroke}
-                  strokeWidth={isSel ? 2.4 : 1.4}
-                  strokeDasharray={loc.layer === 'atrium' ? '4 2' : undefined}
+                  stroke={isSel ? '#f59e0b' : style.stroke}
+                  strokeWidth={isSel ? 2.6 : 1.4}
+                  strokeDasharray={loc.layer === 'atrium' || loc.type === 'open_area' ? '4 2' : undefined}
                   rx={2}
                 />
                 {labelMode === 'inline' && (
@@ -517,7 +541,9 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
             const laneCX = 2 * CELL_W;
             const d1Y = deckToRow(1) * CELL_H;
             const d3Y = deckToRow(3) * CELL_H;
+            const d4Y = deckToRow(4) * CELL_H;
             const shaftX = laneCX + CELL_W / 2;
+            const hasD4Stop = SPOKE_D4_HUB_SECTORS.has(sector);
             return (
               <g className="svg-spoke-xsec" pointerEvents="none">
                 {/* Vertical pressurized elevator shaft passing through D4, D3, D2, D1 up to spoke */}
@@ -531,6 +557,31 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
                   strokeWidth={1.3}
                   strokeDasharray="3 2"
                 />
+                {/* D4 Terminal Station on Spokes C & D */}
+                {hasD4Stop && (
+                  <g>
+                    <rect
+                      x={laneCX + 3}
+                      y={d4Y + 3}
+                      width={CELL_W - 6}
+                      height={CELL_H - 6}
+                      rx={3}
+                      fill="rgba(14, 165, 233, 0.28)"
+                      stroke="#0284c7"
+                      strokeWidth={1.6}
+                    />
+                    <text
+                      x={shaftX}
+                      y={d4Y + CELL_H / 2 + 3}
+                      textAnchor="middle"
+                      fill="#0369a1"
+                      className="svg-micro-label"
+                      style={{ fontWeight: 700 }}
+                    >
+                      D4·{spoke.id}
+                    </text>
+                  </g>
+                )}
                 {/* D3 Main Promenade Spoke Terminal Station (Lane C) */}
                 <rect
                   x={laneCX + 3}
@@ -609,58 +660,66 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
           {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators in this sector) */}
           <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
 
-          {/* Left & Right Callout Balloon Columns */}
-          {balloons.map((b) => {
-            const active = b.id === selectedLocationId || b.id === hoveredLocId;
-            const elbowX = b.side === 'left' ? -22 : gridW + 14;
-            const edgeX = b.side === 'left' ? -28 : gridW + 20;
-            const pillX = b.side === 'left' ? edgeX - b.pillW : edgeX;
-            return (
-              <g
-                key={`xsec-bln-${b.id}`}
-                className={`svg-balloon ${active ? 'is-active' : ''}`}
-                onClick={() => onSelectLocation(b.id)}
-                onMouseEnter={() => setHoveredLocId(b.id)}
-                onMouseLeave={() => setHoveredLocId(null)}
-              >
-                <polyline
-                  points={`${b.ax},${b.ay} ${elbowX},${b.ay} ${edgeX},${b.by}`}
-                  fill="none"
-                  stroke={active ? 'var(--accent)' : b.color}
-                  strokeWidth={active ? 1.7 : 1.0}
-                  strokeOpacity={active ? 1 : 0.72}
-                />
-                <circle
-                  cx={b.ax}
-                  cy={b.ay}
-                  r={2}
-                  fill={active ? 'var(--accent)' : b.color}
-                  pointerEvents="none"
-                />
-                <rect
-                  x={pillX}
-                  y={b.by - PILL_H / 2}
-                  width={b.pillW}
-                  height={PILL_H}
-                  rx={7.5}
-                  fill={active ? b.color : 'var(--bg-canvas)'}
-                  stroke={active ? 'var(--ink)' : b.color}
-                  strokeWidth={active ? 1.6 : 1.2}
-                />
-                <text
-                  x={pillX + b.pillW / 2}
-                  y={b.by + 2.8}
-                  textAnchor="middle"
-                  fill={active ? '#ffffff' : 'var(--ink)'}
-                  className="svg-balloon-num"
-                  pointerEvents="none"
+          {/* Left & Right Callout Balloon Columns (active sorted last for top z-order) */}
+          {[...balloons]
+            .sort((a, b) => {
+              const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
+              const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
+              return aAct - bAct;
+            })
+            .map((b) => {
+              const active = b.id === selectedLocationId || b.id === hoveredLocId;
+              const dimmed = Boolean(selectedLocationId && !active);
+              const elbowX = b.side === 'left' ? -22 : gridW + 14;
+              const edgeX = b.side === 'left' ? -28 : gridW + 20;
+              const pillX = b.side === 'left' ? edgeX - b.pillW : edgeX;
+              return (
+                <g
+                  key={`xsec-bln-${b.id}`}
+                  className={`svg-balloon ${active ? 'is-active' : ''}`}
+                  opacity={dimmed ? 0.42 : 1}
+                  onClick={() => onSelectLocation(b.id)}
+                  onMouseEnter={() => setHoveredLocId(b.id)}
+                  onMouseLeave={() => setHoveredLocId(null)}
                 >
-                  {b.shortLabel}
-                </text>
-                <title>{`${b.fullName} (${b.coords})`}</title>
-              </g>
-            );
-          })}
+                  <polyline
+                    points={`${b.ax},${b.ay} ${elbowX},${b.ay} ${edgeX},${b.by}`}
+                    fill="none"
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.1 : 1.0}
+                    strokeOpacity={active ? 1 : 0.65}
+                  />
+                  <circle
+                    cx={b.ax}
+                    cy={b.ay}
+                    r={active ? 2.8 : 2}
+                    fill={active ? '#f59e0b' : b.color}
+                    pointerEvents="none"
+                  />
+                  <rect
+                    x={pillX}
+                    y={b.by - PILL_H / 2}
+                    width={b.pillW}
+                    height={PILL_H}
+                    rx={7.5}
+                    fill={active ? b.color : 'var(--bg-canvas)'}
+                    stroke={active ? '#f59e0b' : b.color}
+                    strokeWidth={active ? 2.0 : 1.2}
+                  />
+                  <text
+                    x={pillX + b.pillW / 2}
+                    y={b.by + 2.8}
+                    textAnchor="middle"
+                    fill={active ? '#ffffff' : 'var(--ink)'}
+                    className="svg-balloon-num"
+                    pointerEvents="none"
+                  >
+                    {b.shortLabel}
+                  </text>
+                  <title>{`${b.fullName} (${b.coords})`}</title>
+                </g>
+              );
+            })}
 
           {/* Bottom orientation labels */}
           <text x={0} y={gridH + 18} textAnchor="start" className="svg-side-label">

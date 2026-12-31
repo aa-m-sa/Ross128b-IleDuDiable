@@ -34,10 +34,15 @@ export function useSharedTrafficSim(
   runningRef.current = running;
   speedRef.current = speed;
 
+  const locationsRef = useRef<StationLocation[]>(locations);
+  const connectionsRef = useRef<WalkingConnection[]>(connections);
+  const selectedIdRef = useRef<string | null>(selectedLocationId);
+  locationsRef.current = locations;
+  connectionsRef.current = connections;
+  selectedIdRef.current = selectedLocationId;
+
   // Rebuild full simulation graph only when station layout or walking connections change
   const isFirstGraphMount = useRef(true);
-  const selectedIdRef = useRef<string | null>(selectedLocationId);
-  selectedIdRef.current = selectedLocationId;
   useEffect(() => {
     if (isFirstGraphMount.current) {
       isFirstGraphMount.current = false;
@@ -53,17 +58,21 @@ export function useSharedTrafficSim(
     listenersRef.current.forEach((fn) => fn(simRef.current));
   }, [locations, connections, pedestrianCount]);
 
-  // Swap only the selected building's interior agents without resetting trams, elevators, or exterior walkers
+  // Swap only the selected building's interior agents without bumping `version`
+  // (avoids tearing down and recreating ~260 SVG nodes across all 4 views on click)
   const isFirstSelMount = useRef(true);
   useEffect(() => {
     if (isFirstSelMount.current) {
       isFirstSelMount.current = false;
       return;
     }
-    simRef.current.updateSelectedLocation(locations, connections, selectedLocationId);
-    setVersion((v) => v + 1);
+    simRef.current.updateSelectedLocation(
+      locationsRef.current,
+      connectionsRef.current,
+      selectedLocationId
+    );
     listenersRef.current.forEach((fn) => fn(simRef.current));
-  }, [selectedLocationId, locations, connections]);
+  }, [selectedLocationId]);
 
   // Single master animation loop driving all subscribed views in lockstep
   useEffect(() => {
@@ -84,7 +93,6 @@ export function useSharedTrafficSim(
 
   const subscribe = useCallback((listener: SimTickListener) => {
     listenersRef.current.add(listener);
-    // Immediately push current positions so newly mounted views align on frame 0
     listener(simRef.current);
     return () => {
       listenersRef.current.delete(listener);

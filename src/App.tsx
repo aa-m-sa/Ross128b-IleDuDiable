@@ -15,10 +15,18 @@ import {
 import { useConnectionRules } from './hooks/useConnectionRules';
 import { useLocationsStore } from './hooks/useLocationsStore';
 import { useSharedTrafficSim } from './hooks/useSharedTrafficSim';
-import type { Deck, Lane } from './types/station';
+import {
+  DECKS,
+  LOCATION_TYPES,
+  LOCATION_TYPE_STYLES,
+  type Deck,
+  type Lane,
+  type LocationType,
+} from './types/station';
 import { downloadLocationsCsv, exportPngPlate, exportSvgPlate } from './utils/exportSvg';
 import { detectOverlaps } from './utils/geometry';
-import { planWalkingConnections } from './utils/connections';
+import { computeConnectivityAudit, planWalkingConnections } from './utils/connections';
+import { computeStationMetrics } from './utils/stationMetrics';
 
 type WorkspaceTab = 'hybrid' | 'ortho3d' | 'table';
 
@@ -40,12 +48,15 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<WorkspaceTab>('hybrid');
   const [indexOpen, setIndexOpen] = useState<boolean>(true);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [showLegend, setShowLegend] = useState<boolean>(false);
+  const [typeFilter, setTypeFilter] = useState<LocationType | null>(null);
+  const [showTelemetry, setShowTelemetry] = useState<boolean>(false);
 
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
   const [pinnedSector, setPinnedSector] = useState<number>(1);
   const [hoveredSector, setHoveredSector] = useState<number | null>(null);
 
-  const unrolledSvgRef = useRef<SVGSVGElement | null>(null);
+  const unrolledSvgRef = useRef<SVGSVGElement>(null);
 
   const activeSector = hoveredSector ?? pinnedSector;
 
@@ -79,6 +90,14 @@ export const App: React.FC = () => {
   const walkingConnections = useMemo(
     () => planWalkingConnections(store.locations, connectionRules),
     [store.locations, connectionRules]
+  );
+  const connectivityAudit = useMemo(
+    () => computeConnectivityAudit(store.locations, walkingConnections, connectionRules),
+    [store.locations, walkingConnections, connectionRules]
+  );
+  const stationMetrics = useMemo(
+    () => computeStationMetrics(store.locations),
+    [store.locations]
   );
   const trafficSim = useSharedTrafficSim(
     store.locations,
@@ -159,6 +178,8 @@ export const App: React.FC = () => {
     () => setTheme((t) => (t === 'blueprint' ? 'dark' : 'blueprint')),
     []
   );
+  const handleToggleLegend = useCallback(() => setShowLegend((v) => !v), []);
+  const handleToggleTelemetry = useCallback(() => setShowTelemetry((v) => !v), []);
 
   const handleExportCsv = useCallback(
     () => downloadLocationsCsv(store.locations),
@@ -184,6 +205,13 @@ export const App: React.FC = () => {
         onChangeDeck={setActiveDeck}
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        showLegend={showLegend}
+        onToggleLegend={handleToggleLegend}
+        typeFilter={typeFilter}
+        showTelemetry={showTelemetry}
+        onToggleTelemetry={handleToggleTelemetry}
+        occupancyPct={stationMetrics.occupancyPct}
+        isolatedCount={connectivityAudit.isolatedIds.size}
         syncStatus={store.syncStatus}
         syncMessage={store.syncMessage}
         csvPath={store.csvPath}
@@ -196,6 +224,85 @@ export const App: React.FC = () => {
         onExportSvg={handleExportSvg}
         onExportPng={handleExportPng}
       />
+
+      {showLegend && (
+        <div className="legend-filter-bar" role="region" aria-label="Type Legend and Filter">
+          <button
+            type="button"
+            className={`legend-chip ${typeFilter === null ? 'is-active' : ''}`}
+            onClick={() => setTypeFilter(null)}
+          >
+            All Types
+          </button>
+          {LOCATION_TYPES.filter((t) => t !== 'dock' && t !== 'walkway' && t !== 'tramway').map((t) => {
+            const st = LOCATION_TYPE_STYLES[t];
+            const active = typeFilter === t;
+            return (
+              <button
+                key={t}
+                type="button"
+                className={`legend-chip ${active ? 'is-active' : ''}`}
+                onClick={() => setTypeFilter((cur) => (cur === t ? null : t))}
+                title={`Spotlight ${st.label} across all views`}
+              >
+                <span
+                  className="legend-swatch"
+                  style={{ background: st.fill, borderColor: st.stroke }}
+                />
+                <span>{st.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {showTelemetry && (
+        <div className="telemetry-drawer" role="region" aria-label="Station Telemetry">
+          <div className="telemetry-grid">
+            <div className="telemetry-card">
+              <div className="telemetry-label">Ring Occupancy</div>
+              <div className="telemetry-val">
+                {stationMetrics.occupiedCells} / {stationMetrics.totalCells}{' '}
+                <span>({stationMetrics.occupancyPct.toFixed(1)}%)</span>
+              </div>
+              <div className="telemetry-sub">
+                {DECKS.map((d) => `D${d}: ${stationMetrics.deckOccupancy[d]}/288`).join(' · ')}
+              </div>
+            </div>
+            <div className="telemetry-card">
+              <div className="telemetry-label">Est. Permanent Pop ({stationMetrics.permanentCells}c)</div>
+              <div className="telemetry-val">
+                ~{stationMetrics.permanentPopMid.toLocaleString()}{' '}
+                <span>
+                  ({stationMetrics.permanentPopLow.toLocaleString()}–{stationMetrics.permanentPopHigh.toLocaleString()})
+                </span>
+              </div>
+              <div className="telemetry-sub">Includes mansions &amp; embassy staff</div>
+            </div>
+            <div className="telemetry-card">
+              <div className="telemetry-label">Est. Transient Beds ({stationMetrics.transientCells}c)</div>
+              <div className="telemetry-val">
+                ~{stationMetrics.transientPopMid.toLocaleString()}{' '}
+                <span>
+                  ({stationMetrics.transientPopLow.toLocaleString()}–{stationMetrics.transientPopHigh.toLocaleString()})
+                </span>
+              </div>
+              <div className="telemetry-sub">Hotels, hostels, staging &amp; pods</div>
+            </div>
+            <div className="telemetry-card">
+              <div className="telemetry-label">Network &amp; Integrity</div>
+              <div className="telemetry-val">
+                {connectivityAudit.reachableCount}/{connectivityAudit.totalBuildings} reachable
+              </div>
+              <div className="telemetry-sub">
+                {connectivityAudit.directCount} direct · {connectivityAudit.alleyCount} alleys ·{' '}
+                {connectivityAudit.liftCount} lifts · {warnings.length} overlaps ·{' '}
+                {connectivityAudit.isolatedIds.size} isolated
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div
         className={`workspace-body ${indexOpen ? 'has-index' : ''} ${
@@ -428,6 +535,8 @@ export const App: React.FC = () => {
                       showMarkers={showMarkers}
                       selectedLocationId={selectedLocationId}
                       activeSector={activeSector}
+                      pinnedSector={pinnedSector}
+                      typeFilter={typeFilter}
                       onSelectLocation={setSelectedLocationId}
                       onHoverSector={setHoveredSector}
                       onPinSector={setPinnedSector}
@@ -448,6 +557,7 @@ export const App: React.FC = () => {
                     trafficSim={trafficSim}
                     showMarkers={showMarkers}
                     selectedLocationId={selectedLocationId}
+                    typeFilter={typeFilter}
                     activeSector={activeSector}
                     pinnedSector={pinnedSector}
                     onChangeDeck={setActiveDeck}
@@ -478,6 +588,7 @@ export const App: React.FC = () => {
                     trafficSim={trafficSim}
                     pinnedSector={pinnedSector}
                     selectedLocationId={selectedLocationId}
+                    typeFilter={typeFilter}
                     theme={theme}
                     onSelectLocation={setSelectedLocationId}
                     onPinSector={setPinnedSector}
@@ -495,7 +606,9 @@ export const App: React.FC = () => {
                       labelMode={labelMode}
                       trafficSim={trafficSim}
                       activeSector={activeSector}
+                      pinnedSector={pinnedSector}
                       selectedLocationId={selectedLocationId}
+                      typeFilter={typeFilter}
                       onSelectLocation={setSelectedLocationId}
                       onHoverSector={setHoveredSector}
                       onPinSector={setPinnedSector}
@@ -514,6 +627,7 @@ export const App: React.FC = () => {
                       trafficSim={trafficSim}
                       sector={activeSector}
                       selectedLocationId={selectedLocationId}
+                      typeFilter={typeFilter}
                       onSelectLocation={setSelectedLocationId}
                     />
                   </section>
@@ -584,6 +698,7 @@ export const App: React.FC = () => {
             location={selectedLocation}
             locations={store.locations}
             warnings={warnings}
+            connectivityAudit={connectivityAudit}
             onUpdate={store.updateLocation}
             onDelete={handleDelete}
             onCreateNew={handleCreateNew}

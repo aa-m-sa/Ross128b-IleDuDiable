@@ -153,10 +153,32 @@ export function formatCoordSummary(loc: StationLocation): string {
   return `${sec} · ${lane} · ${deck}`;
 }
 
+/**
+ * True when a location represents an open navigable volume (atrium, plaza, hallway, or park)
+ * regardless of whether its CSV layer is 'atrium' or 'structure'.
+ */
+export function isOpenSpace(loc: StationLocation): boolean {
+  return loc.layer === 'atrium' || loc.type === 'open_area';
+}
+
+/**
+ * True when a location is a pedestrian walkway corridor on any layer
+ * (ring-wide artery, skybridge walkway, or enclosed walkway structure).
+ */
+export function isWalkwayCorridor(loc: StationLocation): boolean {
+  return loc.type === 'walkway';
+}
+
 export type ArteryPassageMode = 'open' | 'tunnel' | 'underpass';
 
 // WeakMap caches a per-array O(1) cell-occupancy index for each immutable `locations` snapshot
 const passageIndexCache = new WeakMap<StationLocation[], Map<string, StationLocation>>();
+
+function passagePriority(loc: StationLocation): number {
+  if (loc.layer === 'structure' && !isOpenSpace(loc)) return 3; // solid tunnel
+  if (loc.layer === 'bridge') return 2; // underpass
+  return 1; // open space / atrium
+}
 
 function getPassageIndex(locations: StationLocation[]): Map<string, StationLocation> {
   const cached = passageIndexCache.get(locations);
@@ -172,7 +194,7 @@ function getPassageIndex(locations: StationLocation[]): Map<string, StationLocat
     ) {
       continue;
     }
-    const isSolid = loc.layer === 'structure' && loc.type !== 'open_area';
+    const prio = passagePriority(loc);
     const secs = expandSectors(loc.sectorStart, loc.sectorEnd);
     const lanes = expandLanes(loc.laneStart, loc.laneEnd);
     const decks = expandDecks(loc.deckStart, loc.deckEnd);
@@ -181,8 +203,8 @@ function getPassageIndex(locations: StationLocation[]): Map<string, StationLocat
         for (const d of decks) {
           const key = `${s}:${l}:${d}`;
           const existing = map.get(key);
-          // Prefer an enclosing structure over an open area/atrium if both exist
-          if (!existing || (isSolid && (existing.layer !== 'structure' || existing.type === 'open_area'))) {
+          // Enforce precedence: solid structure (tunnel) > bridge (underpass) > open space (open)
+          if (!existing || prio > passagePriority(existing)) {
             map.set(key, loc);
           }
         }
@@ -208,11 +230,14 @@ export function getArteryPassageMode(
 ): { mode: ArteryPassageMode; host: StationLocation | null } {
   const host = getPassageIndex(locations).get(`${sector}:${lane}:${deck}`) ?? null;
 
-  if (!host || host.layer === 'atrium' || host.type === 'open_area') {
-    return { mode: 'open', host };
+  if (!host) {
+    return { mode: 'open', host: null };
   }
   if (host.layer === 'bridge') {
     return { mode: 'underpass', host };
+  }
+  if (isOpenSpace(host)) {
+    return { mode: 'open', host };
   }
   return { mode: 'tunnel', host };
 }
@@ -294,6 +319,13 @@ export function detectOverlaps(locations: StationLocation[]): OverlapWarning[] {
       for (let j = i + 1; j < occupants.length; j++) {
         const a = occupants[i];
         const b = occupants[j];
+
+        // Open spaces (atriums, plazas, hallways) merge naturally when intersecting
+        if (isOpenSpace(a) && isOpenSpace(b)) continue;
+        // Bridges may legitimately span across open spaces or walkways
+        if (a.layer === 'bridge' && (isOpenSpace(b) || isWalkwayCorridor(b))) continue;
+        if (b.layer === 'bridge' && (isOpenSpace(a) || isWalkwayCorridor(a))) continue;
+
         const pairKey = [a.id, b.id].sort().join('|');
         if (pairSeen.has(pairKey)) continue;
         pairSeen.add(pairKey);
