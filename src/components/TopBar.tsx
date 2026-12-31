@@ -37,6 +37,7 @@ interface TopBarProps {
   onExportCsv: () => void;
   onExportSvg: () => void;
   onExportPng: () => void;
+  readOnly?: boolean;
 }
 
 const TopBarInner: React.FC<TopBarProps> = ({
@@ -62,6 +63,7 @@ const TopBarInner: React.FC<TopBarProps> = ({
   onExportCsv,
   onExportSvg,
   onExportPng,
+  readOnly = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -111,31 +113,37 @@ const TopBarInner: React.FC<TopBarProps> = ({
           ))}
         </div>
 
-        <div className="btn-group">
-          <button type="button" onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)">
-            <Undo2 size={15} />
-          </button>
-          <button type="button" onClick={onRedo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)">
-            <Redo2 size={15} />
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="btn-group">
+            <button type="button" onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)">
+              <Undo2 size={15} />
+            </button>
+            <button type="button" onClick={onRedo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)">
+              <Redo2 size={15} />
+            </button>
+          </div>
+        )}
 
         <div className="btn-group">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Import CSV file"
-          >
-            <Upload size={14} />
-            <span>Import</span>
-          </button>
+          {!readOnly && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                style={{ display: 'none' }}
+                onChange={handleFileChange}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Import CSV file"
+              >
+                <Upload size={14} />
+                <span>Import</span>
+              </button>
+            </>
+          )}
           <button type="button" onClick={onExportCsv} title="Download CSV">
             <FileSpreadsheet size={14} />
             <span>CSV</span>
@@ -183,9 +191,12 @@ const TopBarInner: React.FC<TopBarProps> = ({
           {theme === 'blueprint' ? <Moon size={15} /> : <Sun size={15} />}
         </button>
 
-        <div className={`sync-pill status-${syncStatus}`} title={csvPath}>
+        <div
+          className={`sync-pill status-${readOnly ? 'static-mode' : syncStatus}`}
+          title={readOnly ? 'Read-only station viewer' : csvPath}
+        >
           <span className="sync-dot" />
-          <span>{syncMessage}</span>
+          <span>{readOnly ? 'Viewer Mode' : syncMessage}</span>
         </div>
       </div>
     </header>

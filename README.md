@@ -4,14 +4,20 @@ Interactive 2D & 3D orthographic mapping workbench for the **Ross 128 b Orbital 
 
 ## Quick Start
 
-Requires **Node.js 18+** and **npm**.
+Requires **Node.js 20+** and **pnpm**.
 
 ```bash
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://localhost:5173`. To preview the read-only viewer locally, open `http://localhost:5173/?view=1`.
+
+Run the unit test suite:
+
+```bash
+pnpm test
+```
 
 ## Two-Way CSV Sync
 
@@ -46,9 +52,22 @@ id,zone,sector_start,sector_end,lane_start,lane_end,deck_start,deck_end,name,typ
 - **3D Orthographic View**: True orthographic Three.js projection with **Full Ring** and **Sector Cutaway** modes, a **Deck Explode** slider, camera presets (`Iso`, `Top`, `Side`), and click-to-select raycasting.
 - **Export**: Download CSV, vector SVG, or 2× PNG plates directly from the top bar.
 
-## TODO / Planned Deployment
+## Deployment (GitHub Pages Read-Only Viewer)
 
-- [ ] **GitHub Pages Read-Only Viewer Deployment**:
-  - Bundle `definitions/Ile du Diable locations.csv` at build time (via Vite `?raw` import) so static builds always include the latest station data.
-  - Add Read-Only Viewer Mode (auto-enabled on static builds / `?view=1`) that hides editing controls and renders the Inspector as a clean location/lore card.
-  - Configure `base` in `vite.config.ts` and add a `.github/workflows/deploy.yml` GitHub Actions workflow to publish to GitHub Pages on push.
+Production builds (`pnpm build`) automatically:
+- Bundle the latest `definitions/Ile du Diable locations.csv` and `definitions/connection-rules.json` directly into the static site.
+- Enable **Read-Only Viewer Mode** (hiding editing controls and rendering the Inspector as a clean Location / Lore card).
+- Use relative asset paths (`base: './'`) so the bundle works on any GitHub Pages URL or custom domain.
+
+### Publish to GitHub Pages (Free)
+
+1. Push this repository to GitHub (public or private with Pages enabled):
+   ```bash
+   git remote add origin https://github.com/<your-username>/<repo-name>.git
+   git push -u origin master
+   ```
+2. On GitHub, open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
+3. The included workflow ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)) will automatically run `pnpm test`, build `dist/`, and publish your viewer at:
+   `https://<your-username>.github.io/<repo-name>/`
+
+Every time you edit the station locally and push updated `definitions/Ile du Diable locations.csv` or `definitions/connection-rules.json`, GitHub Pages will automatically rebuild and publish the latest map.

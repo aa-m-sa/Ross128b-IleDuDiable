@@ -56,6 +56,7 @@ interface UnrolledPlanViewProps {
   onPinSector: (sector: number) => void;
   onDragCreate: (sel: DragSelection) => void;
   onPlaceMarker: (sector: number, lane: Lane) => void;
+  readOnly?: boolean;
   svgRef?: React.RefObject<SVGSVGElement>;
 }
 
@@ -179,6 +180,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   onPinSector,
   onDragCreate,
   onPlaceMarker,
+  readOnly = false,
   svgRef,
 }) => {
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -188,6 +190,11 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = drag;
   const simLayerRef = useRef<SVGGElement | null>(null);
+  const activeDeckRef = useRef<Deck | 'all'>(activeDeck);
+  activeDeckRef.current = activeDeck;
+  const showArteriesRef = useRef<boolean>(showArteries);
+  showArteriesRef.current = showArteries;
+  const renderSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
 
   const cellW = layoutMode === 'split' ? CELL_W_SPLIT : CELL_W_STRIP;
   const cols = layoutMode === 'split' ? 24 : 48;
@@ -212,6 +219,10 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
         : [{ label: 'SECTORS 01–48 (0°–360° | 0–1,404.7 m)', start: 1, end: 48, yOffset: marginTop }],
     [layoutMode, stripH, marginTop, stripGap]
   );
+  const stripsRef = useRef(strips);
+  stripsRef.current = strips;
+  const cellWRef = useRef(cellW);
+  cellWRef.current = cellW;
 
   // Separate structures, arteries, and markers for clean z-ordering
   const visibleLocations = useMemo(() => {
@@ -229,6 +240,184 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
   const totalW = MARGIN_LEFT + stripW + MARGIN_RIGHT;
   const totalH = strips[strips.length - 1].yOffset + stripH + (useBalloons ? 104 : 34);
+
+  // Precompute batched 2D connection geometry per strip (independent of activeSector/hoveredLocId/drag!)
+  const connectionsByStrip = useMemo(() => {
+    const out = new Map<string, { dNormal: string; dActive: string; nonDirect: WalkingConnection[] }>();
+    if (!showConnections) return out;
+    const deckConns = connections.filter((c) => {
+      if (activeDeck === 'all') return true;
+      if (c.kind === 'vertical_lift' && c.deckTo != null) {
+        return (
+          activeDeck >= Math.min(c.deck, c.deckTo) &&
+          activeDeck <= Math.max(c.deck, c.deckTo)
+        );
+      }
+      return c.deck === activeDeck;
+    });
+
+    for (const strip of strips) {
+      const directNormalSegs: string[] = [];
+      const directActiveSegs: string[] = [];
+      const nonDirect: WalkingConnection[] = [];
+
+      for (const conn of deckConns) {
+        if (conn.kind === 'direct' && conn.path.length === 2) {
+          const [a, b] = conn.path;
+          if (
+            a.sector < strip.start ||
+            a.sector > strip.end ||
+            b.sector < strip.start ||
+            b.sector > strip.end ||
+            Math.abs(a.sector - b.sector) > 1
+          ) {
+            continue;
+          }
+          const ax = (a.sector - strip.start + 0.5) * cellW;
+          const ay = (a.laneIdx + 0.5) * CELL_H;
+          const bx = (b.sector - strip.start + 0.5) * cellW;
+          const by = (b.laneIdx + 0.5) * CELL_H;
+          const mx = (ax + bx) / 2;
+          const my = (ay + by) / 2;
+          const dx = (bx - ax) * 0.24;
+          const dy = (by - ay) * 0.24;
+          const seg = `M${(mx - dx).toFixed(1)},${(my - dy).toFixed(1)}L${(mx + dx).toFixed(1)},${(my + dy).toFixed(1)}`;
+          const isRelated =
+            selectedLocationId != null &&
+            (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
+          if (isRelated) directActiveSegs.push(seg);
+          else directNormalSegs.push(seg);
+        } else {
+          nonDirect.push(conn);
+        }
+      }
+      out.set(strip.label, {
+        dNormal: directNormalSegs.join(''),
+        dActive: directActiveSegs.join(''),
+        nonDirect,
+      });
+    }
+    return out;
+  }, [showConnections, connections, activeDeck, strips, cellW, selectedLocationId]);
+
+  // Precompute packed callout balloons per strip (independent of activeSector hover and drag!)
+  const placedBalloonsByStrip = useMemo(() => {
+    const out = new Map<string, PlacedBalloon[]>();
+    if (!useBalloons) return out;
+
+    const inBalloonScope = (locId: string, locType: LocationType, midSec: number) => {
+      if (locId === selectedLocationId || locId === hoveredLocId) return true;
+      if (typeFilter && locType !== typeFilter) return false;
+      if (balloonScope === 'selected') return false;
+      if (balloonScope === 'nearby') {
+        let dSec = Math.abs(midSec - pinnedSector);
+        dSec = Math.min(dSec, 48 - dSec);
+        return dSec <= 3;
+      }
+      return true;
+    };
+
+    for (const strip of strips) {
+      const topAnchors: BalloonAnchor[] = [];
+      const bottomAnchors: BalloonAnchor[] = [];
+      const markerCellCounts = new Map<string, number>();
+
+      for (const loc of visibleLocations.structures) {
+        const lanes = expandLanes(loc.laneStart, loc.laneEnd);
+        if (lanes.length === 0) continue;
+        const lStart = laneIndex(lanes[0]);
+        const lEnd = laneIndex(lanes[lanes.length - 1]);
+        const midLane = (lStart + lEnd + 1) / 2;
+        const side: 'top' | 'bottom' = midLane <= 3 ? 'top' : 'bottom';
+        const segs = getSectorSegments(loc.sectorStart, loc.sectorEnd);
+        const shortLabel = getShortLabel(loc, 14);
+        const pillW = Math.max(30, shortLabel.length * 5.6 + 12);
+
+        for (const [segS, segE] of segs) {
+          const visS = Math.max(segS, strip.start);
+          const visE = Math.min(segE, strip.end);
+          if (visS > visE) continue;
+          const midSec = Math.round((visS + visE) / 2);
+          if (!inBalloonScope(loc.id, loc.type, midSec)) continue;
+          const ax = ((visS + visE + 1) / 2 - strip.start) * cellW;
+          const ay = side === 'top' ? lStart * CELL_H + 5 : (lEnd + 1) * CELL_H - 5;
+          const item: BalloonAnchor = {
+            id: loc.id,
+            shortLabel,
+            pillW,
+            name: loc.name,
+            coords: formatCoordSummary(loc),
+            color: LOCATION_TYPE_STYLES[loc.type].stroke,
+            isMarker: false,
+            sector: visS,
+            anchorX: ax,
+            anchorY: ay,
+            side,
+          };
+          if (side === 'top') topAnchors.push(item);
+          else bottomAnchors.push(item);
+        }
+      }
+
+      for (const loc of visibleLocations.markers) {
+        const sec = loc.sectorStart;
+        if (sec == null || sec < strip.start || sec > strip.end) continue;
+        if (!inBalloonScope(loc.id, loc.type, sec)) continue;
+        const lIdx = laneIndex(loc.laneStart);
+        if (lIdx < 0) continue;
+
+        const cellKey = `${sec}:${lIdx}`;
+        const dupIdx = markerCellCounts.get(cellKey) ?? 0;
+        markerCellCounts.set(cellKey, dupIdx + 1);
+        const offsetX =
+          dupIdx === 0 ? 0 : (dupIdx % 2 === 1 ? 1 : -1) * Math.ceil(dupIdx / 2) * 7;
+
+        const ax = (sec - strip.start + 0.5) * cellW + offsetX;
+        const ay = (lIdx + 0.5) * CELL_H;
+        const side: 'top' | 'bottom' = lIdx < 3 ? 'top' : 'bottom';
+        const shortLabel = getShortLabel(loc, 14);
+        const pillW = Math.max(30, shortLabel.length * 5.6 + 12);
+        const item: BalloonAnchor = {
+          id: loc.id,
+          shortLabel,
+          pillW,
+          name: loc.name,
+          coords: formatCoordSummary(loc),
+          color: LOCATION_TYPE_STYLES[loc.type].fill,
+          isMarker: true,
+          sector: sec,
+          anchorX: ax,
+          anchorY: ay,
+          side,
+        };
+        if (side === 'top') topAnchors.push(item);
+        else bottomAnchors.push(item);
+      }
+
+      const placed = [
+        ...placeBalloonsForSide(topAnchors, stripW, stripH, 'top'),
+        ...placeBalloonsForSide(bottomAnchors, stripW, stripH, 'bottom'),
+      ].sort((a, b) => {
+        const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
+        const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
+        return aAct - bAct;
+      });
+      out.set(strip.label, placed);
+    }
+    return out;
+  }, [
+    useBalloons,
+    strips,
+    visibleLocations,
+    cellW,
+    stripW,
+    stripH,
+    balloonScope,
+    pinnedSector,
+    selectedLocationId,
+    hoveredLocId,
+    typeFilter,
+  ]);
 
   // Imperative 60fps SVG overlay synced with the shared station traffic simulation
   useEffect(() => {
@@ -282,9 +471,11 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     const mapPoint = (secRaw: number, lane: number): [number, number] | null => {
       let s = secRaw;
       if (s > 48.5) s -= 48;
-      for (const st of strips) {
+      const curStrips = stripsRef.current;
+      const curCellW = cellWRef.current;
+      for (const st of curStrips) {
         if (s >= st.start - 0.5 && s <= st.end + 0.5) {
-          const x = MARGIN_LEFT + (s - st.start + 0.5) * cellW;
+          const x = MARGIN_LEFT + (s - st.start + 0.5) * curCellW;
           const y = st.yOffset + (lane + 0.5) * CELL_H;
           return [x, y];
         }
@@ -298,12 +489,14 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     const tramVis = new Uint8Array(tramEls.length).fill(2);
     const elevVis = new Uint8Array(elevEls.length).fill(2);
 
-    return trafficSim.subscribe((sim) => {
+    const renderTick = (sim: typeof simInit) => {
+      const curDeck = activeDeckRef.current;
+      const curShowArteries = showArteriesRef.current;
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
         const el = pedEls[i];
-        if (activeDeck !== 'all' && Math.round(pt.deck) !== activeDeck) {
+        if (curDeck !== 'all' && Math.round(pt.deck) !== curDeck) {
           if (pedVis[i] !== 0) {
             pedVis[i] = 0;
             el.setAttribute('visibility', 'hidden');
@@ -334,7 +527,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
       let tIdx = 0;
       for (const tram of sim.trams) {
-        const showThisTram = showArteries && (activeDeck === 'all' || activeDeck === tram.deck);
+        const showThisTram = curShowArteries && (curDeck === 'all' || curDeck === tram.deck);
         for (const carOff of [-0.14, 0.14]) {
           const curIdx = tIdx++;
           const el = tramEls[curIdx];
@@ -379,7 +572,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
           continue;
         }
         const carDeck = Math.max(1, Math.min(4, Math.round(1 + ((1 - ev.radialT) / 0.28) * 3)));
-        if (activeDeck !== 'all' && carDeck !== activeDeck) {
+        if (curDeck !== 'all' && carDeck !== curDeck) {
           if (elevVis[i] !== 0) {
             elevVis[i] = 0;
             el.setAttribute('visibility', 'hidden');
@@ -401,8 +594,16 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
           el.setAttribute('y', (pos[1] - 2.75).toFixed(1));
         }
       }
-    });
-  }, [trafficSim, trafficSim.version, strips, cellW, activeDeck, showArteries]);
+    };
+
+    renderSimTickRef.current = renderTick;
+    return trafficSim.subscribe(renderTick);
+  }, [trafficSim, trafficSim.version]);
+
+  // Immediately refresh existing sim SVG nodes on deck/layout/artery toggle (zero DOM recreation!)
+  useEffect(() => {
+    renderSimTickRef.current?.(trafficSim.simRef.current);
+  }, [strips, cellW, activeDeck, showArteries, trafficSim]);
 
   const getCellFromMouseEvent = (
     e: React.MouseEvent<SVGSVGElement>
@@ -430,6 +631,12 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   };
 
   const startDragAt = (sector: number, lIdx: number, hitLocationId: string | null = null) => {
+    if (readOnly) {
+      setPinnedCell({ sector, lIdx });
+      onPinSector(sector);
+      if (hitLocationId) onSelectLocation(hitLocationId);
+      return;
+    }
     setDrag({
       startSector: sector,
       endSector: sector,
@@ -442,6 +649,11 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   const handleCellMouseDown = (e: React.MouseEvent, sector: number, lIdx: number) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (readOnly) {
+      setPinnedCell({ sector, lIdx });
+      onPinSector(sector);
+      return;
+    }
     if (toolMode === 'marker') {
       setPinnedCell({ sector, lIdx });
       onPinSector(sector);
@@ -1073,55 +1285,11 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 });
               })}
 
-              {/* Auto-planned Walking Connections (direct doorways batched into 4 SVG <path>s instead of ~1,800 nodes) */}
+              {/* Auto-planned Walking Connections (memoized & batched into 4 SVG <path>s) */}
               {showConnections && (() => {
-                const deckConns = connections.filter((c) => {
-                  if (activeDeck === 'all') return true;
-                  if (c.kind === 'vertical_lift' && c.deckTo != null) {
-                    return (
-                      activeDeck >= Math.min(c.deck, c.deckTo) &&
-                      activeDeck <= Math.max(c.deck, c.deckTo)
-                    );
-                  }
-                  return c.deck === activeDeck;
-                });
-                const directNormalSegs: string[] = [];
-                const directActiveSegs: string[] = [];
-                const nonDirect: WalkingConnection[] = [];
-
-                for (const conn of deckConns) {
-                  if (conn.kind === 'direct' && conn.path.length === 2) {
-                    const [a, b] = conn.path;
-                    if (
-                      a.sector < strip.start ||
-                      a.sector > strip.end ||
-                      b.sector < strip.start ||
-                      b.sector > strip.end ||
-                      Math.abs(a.sector - b.sector) > 1
-                    ) {
-                      continue;
-                    }
-                    const ax = (a.sector - strip.start + 0.5) * cellW;
-                    const ay = (a.laneIdx + 0.5) * CELL_H;
-                    const bx = (b.sector - strip.start + 0.5) * cellW;
-                    const by = (b.laneIdx + 0.5) * CELL_H;
-                    const mx = (ax + bx) / 2;
-                    const my = (ay + by) / 2;
-                    const dx = (bx - ax) * 0.24;
-                    const dy = (by - ay) * 0.24;
-                    const seg = `M${(mx - dx).toFixed(1)},${(my - dy).toFixed(1)}L${(mx + dx).toFixed(1)},${(my + dy).toFixed(1)}`;
-                    const isRelated =
-                      selectedLocationId != null &&
-                      (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
-                    if (isRelated) directActiveSegs.push(seg);
-                    else directNormalSegs.push(seg);
-                  } else {
-                    nonDirect.push(conn);
-                  }
-                }
-
-                const dNormal = directNormalSegs.join('');
-                const dActive = directActiveSegs.join('');
+                const stripConns = connectionsByStrip.get(strip.label);
+                if (!stripConns) return null;
+                const { dNormal, dActive, nonDirect } = stripConns;
 
                 return (
                   <g className="svg-connections-layer" pointerEvents="none">
@@ -1445,105 +1613,10 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                 );
               })()}
 
-              {/* Stick-and-Balloon Callouts (Short Names, pinnedSector-scoped + amber spotlight + active-on-top) */}
+              {/* Stick-and-Balloon Callouts (memoized per strip independently of activeSector hover) */}
               {useBalloons && (() => {
-                const topAnchors: BalloonAnchor[] = [];
-                const bottomAnchors: BalloonAnchor[] = [];
-                const markerCellCounts = new Map<string, number>();
-
-                const inBalloonScope = (locId: string, locType: LocationType, midSec: number) => {
-                  if (locId === selectedLocationId || locId === hoveredLocId) return true;
-                  if (typeFilter && locType !== typeFilter) return false;
-                  if (balloonScope === 'selected') return false;
-                  if (balloonScope === 'nearby') {
-                    let dSec = Math.abs(midSec - pinnedSector);
-                    dSec = Math.min(dSec, 48 - dSec);
-                    return dSec <= 3;
-                  }
-                  return true;
-                };
-
-                for (const loc of visibleLocations.structures) {
-                  const lanes = expandLanes(loc.laneStart, loc.laneEnd);
-                  if (lanes.length === 0) continue;
-                  const lStart = laneIndex(lanes[0]);
-                  const lEnd = laneIndex(lanes[lanes.length - 1]);
-                  const midLane = (lStart + lEnd + 1) / 2;
-                  const side: 'top' | 'bottom' = midLane <= 3 ? 'top' : 'bottom';
-                  const segs = getSectorSegments(loc.sectorStart, loc.sectorEnd);
-                  const shortLabel = getShortLabel(loc, 14);
-                  const pillW = Math.max(30, shortLabel.length * 5.6 + 12);
-
-                  for (const [segS, segE] of segs) {
-                    const visS = Math.max(segS, strip.start);
-                    const visE = Math.min(segE, strip.end);
-                    if (visS > visE) continue;
-                    const midSec = Math.round((visS + visE) / 2);
-                    if (!inBalloonScope(loc.id, loc.type, midSec)) continue;
-                    const ax = ((visS + visE + 1) / 2 - strip.start) * cellW;
-                    const ay =
-                      side === 'top' ? lStart * CELL_H + 5 : (lEnd + 1) * CELL_H - 5;
-                    const item: BalloonAnchor = {
-                      id: loc.id,
-                      shortLabel,
-                      pillW,
-                      name: loc.name,
-                      coords: formatCoordSummary(loc),
-                      color: LOCATION_TYPE_STYLES[loc.type].stroke,
-                      isMarker: false,
-                      sector: visS,
-                      anchorX: ax,
-                      anchorY: ay,
-                      side,
-                    };
-                    if (side === 'top') topAnchors.push(item);
-                    else bottomAnchors.push(item);
-                  }
-                }
-
-                for (const loc of visibleLocations.markers) {
-                  const sec = loc.sectorStart;
-                  if (sec == null || sec < strip.start || sec > strip.end) continue;
-                  if (!inBalloonScope(loc.id, loc.type, sec)) continue;
-                  const lIdx = laneIndex(loc.laneStart);
-                  if (lIdx < 0) continue;
-
-                  const cellKey = `${sec}:${lIdx}`;
-                  const dupIdx = markerCellCounts.get(cellKey) ?? 0;
-                  markerCellCounts.set(cellKey, dupIdx + 1);
-                  const offsetX =
-                    dupIdx === 0 ? 0 : (dupIdx % 2 === 1 ? 1 : -1) * Math.ceil(dupIdx / 2) * 7;
-
-                  const ax = (sec - strip.start + 0.5) * cellW + offsetX;
-                  const ay = (lIdx + 0.5) * CELL_H;
-                  const side: 'top' | 'bottom' = lIdx < 3 ? 'top' : 'bottom';
-                  const shortLabel = getShortLabel(loc, 14);
-                  const pillW = Math.max(30, shortLabel.length * 5.6 + 12);
-                  const item: BalloonAnchor = {
-                    id: loc.id,
-                    shortLabel,
-                    pillW,
-                    name: loc.name,
-                    coords: formatCoordSummary(loc),
-                    color: LOCATION_TYPE_STYLES[loc.type].fill,
-                    isMarker: true,
-                    sector: sec,
-                    anchorX: ax,
-                    anchorY: ay,
-                    side,
-                  };
-                  if (side === 'top') topAnchors.push(item);
-                  else bottomAnchors.push(item);
-                }
-
-                const placed = [
-                  ...placeBalloonsForSide(topAnchors, stripW, stripH, 'top'),
-                  ...placeBalloonsForSide(bottomAnchors, stripW, stripH, 'bottom'),
-                ].sort((a, b) => {
-                  const aAct = a.id === selectedLocationId || a.id === hoveredLocId ? 1 : 0;
-                  const bAct = b.id === selectedLocationId || b.id === hoveredLocId ? 1 : 0;
-                  return aAct - bAct;
-                });
+                const placed = placedBalloonsByStrip.get(strip.label);
+                if (!placed || placed.length === 0) return null;
 
                 return (
                   <g className="svg-balloons-layer">

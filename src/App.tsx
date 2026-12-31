@@ -59,14 +59,21 @@ export const App: React.FC = () => {
 
   const unrolledSvgRef = useRef<SVGSVGElement>(null);
 
+  const isReadOnly = useMemo(() => {
+    if (!import.meta.env.DEV) return true;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('view') === '1' || params.get('readonly') === '1';
+  }, []);
+
   const activeSector = hoveredSector ?? pinnedSector;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Keyboard shortcuts for Undo / Redo
+  // Keyboard shortcuts for Undo / Redo (disabled in read-only viewer mode)
   useEffect(() => {
+    if (isReadOnly) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
@@ -80,7 +87,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [store]);
+  }, [store, isReadOnly]);
 
   const selectedLocation = useMemo(
     () => store.locations.find((l) => l.id === selectedLocationId) ?? null,
@@ -269,6 +276,7 @@ export const App: React.FC = () => {
         onExportCsv={handleExportCsv}
         onExportSvg={handleExportSvg}
         onExportPng={handleExportPng}
+        readOnly={isReadOnly}
       />
 
       {showLegend && (
@@ -432,7 +440,7 @@ export const App: React.FC = () => {
                   />
                   <span>Arteries</span>
                 </label>
-                {showArteries && (
+                {showArteries && !isReadOnly && (
                   <label className="mini-check" title="Unlock arteries to click/edit them directly on the map">
                     <input
                       type="checkbox"
@@ -528,22 +536,24 @@ export const App: React.FC = () => {
                 {unrolledMode === '2d' ? (
                   <>
                     <div className="unrolled-iso-toolbar">
-                      <div className="segmented">
-                        <button
-                          type="button"
-                          className={toolMode === 'block' ? 'active' : ''}
-                          onClick={() => setToolMode('block')}
-                        >
-                          Draw Block
-                        </button>
-                        <button
-                          type="button"
-                          className={toolMode === 'marker' ? 'active' : ''}
-                          onClick={() => setToolMode('marker')}
-                        >
-                          Place Marker
-                        </button>
-                      </div>
+                      {!isReadOnly && (
+                        <div className="segmented">
+                          <button
+                            type="button"
+                            className={toolMode === 'block' ? 'active' : ''}
+                            onClick={() => setToolMode('block')}
+                          >
+                            Draw Block
+                          </button>
+                          <button
+                            type="button"
+                            className={toolMode === 'marker' ? 'active' : ''}
+                            onClick={() => setToolMode('marker')}
+                          >
+                            Place Marker
+                          </button>
+                        </div>
+                      )}
                       <div className="segmented">
                         <button
                           type="button"
@@ -561,9 +571,11 @@ export const App: React.FC = () => {
                         </button>
                       </div>
                       <span className="drag-hint">
-                        {toolMode === 'marker'
-                          ? 'Click any cell (even inside a building) to drop a marker'
-                          : 'Drag across cells to create a block'}
+                        {isReadOnly
+                          ? 'Click any location or marker to inspect'
+                          : toolMode === 'marker'
+                            ? 'Click any cell (even inside a building) to drop a marker'
+                            : 'Drag across cells to create a block'}
                       </span>
                     </div>
                     <UnrolledPlanView
@@ -574,7 +586,7 @@ export const App: React.FC = () => {
                       labelMode={labelMode}
                       showBulkheads={showBulkheads}
                       showArteries={showArteries}
-                      editArteries={editArteries}
+                      editArteries={!isReadOnly && editArteries}
                       showConnections={showConnections}
                       connections={walkingConnections}
                       trafficSim={trafficSim}
@@ -588,6 +600,7 @@ export const App: React.FC = () => {
                       onPinSector={setPinnedSector}
                       onDragCreate={handleDragCreate}
                       onPlaceMarker={handlePlaceMarker}
+                      readOnly={isReadOnly}
                       svgRef={unrolledSvgRef}
                     />
                   </>
@@ -749,6 +762,7 @@ export const App: React.FC = () => {
             onCreateNew={handleCreateNew}
             onCreateMarker={handleCreateMarker}
             onSelectLocation={handleInspectorSelect}
+            readOnly={isReadOnly}
           />
         )}
       </div>

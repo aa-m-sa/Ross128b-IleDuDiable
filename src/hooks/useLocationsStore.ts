@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { StationLocation } from '../types/station';
-import { FALLBACK_CSV, parseLocationsCsv, serializeLocationsCsv, slugify } from '../utils/csv';
+import { parseLocationsCsv, serializeLocationsCsv, slugify } from '../utils/csv';
+import bundledCsv from '../../definitions/Ile du Diable locations.csv?raw';
 
 export type SyncStatus =
   | 'loading'
@@ -124,8 +125,16 @@ export function useLocationsStore() {
     };
   }, []);
 
-  // Initial load from Vite CSV middleware
+  // Initial load: live Vite CSV middleware in dev, bundled latest CSV in static production builds
   useEffect(() => {
+    if (!import.meta.env.DEV) {
+      dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(bundledCsv) });
+      canPersistRef.current = false;
+      setSyncStatus('static-mode');
+      setSyncMessage('Read-only viewer');
+      return;
+    }
+
     let cancelled = false;
     (async () => {
       try {
@@ -142,10 +151,10 @@ export function useLocationsStore() {
         }
       } catch {
         if (!cancelled) {
-          dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(FALLBACK_CSV) });
+          dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(bundledCsv) });
           canPersistRef.current = false;
           setSyncStatus('static-mode');
-          setSyncMessage('Static mode (use Export CSV to save)');
+          setSyncMessage('Read-only viewer');
         }
       }
     })();

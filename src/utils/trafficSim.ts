@@ -122,6 +122,7 @@ export class StationTrafficSim {
   private exteriorEdgeCount = 0;
   private adj = new Map<string, number[]>();
   private nodePos = new Map<string, SimPoint>();
+  private routeCache = new Map<string, number[]>();
   private homeNodes: Record<PedestrianArchetype, string[]> = {
     worker: [],
     clerk: [],
@@ -688,9 +689,15 @@ export class StationTrafficSim {
     }
   }
 
-  /** Fast bounded BFS across exterior edges returning an ordered list of edge indices */
+  /** Fast bounded BFS across exterior edges with LRU route caching */
   private findRoute(startKey: string, targetKey: string, maxVisited = 220): number[] {
     if (startKey === targetKey) return [];
+    const cacheKey = `${startKey}|${targetKey}`;
+    const cached = this.routeCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached.length > 0 ? cached.slice() : [];
+    }
+
     const queue: string[] = [startKey];
     const prev = new Map<string, { parent: string; edgeIdx: number }>();
     prev.set(startKey, { parent: '', edgeIdx: -1 });
@@ -716,17 +723,24 @@ export class StationTrafficSim {
       if (found) break;
     }
 
-    if (!found) return [];
     const route: number[] = [];
-    let cur = targetKey;
-    while (cur !== startKey) {
-      const step = prev.get(cur);
-      if (!step || step.edgeIdx < 0) break;
-      route.push(step.edgeIdx);
-      cur = step.parent;
+    if (found) {
+      let cur = targetKey;
+      while (cur !== startKey) {
+        const step = prev.get(cur);
+        if (!step || step.edgeIdx < 0) break;
+        route.push(step.edgeIdx);
+        cur = step.parent;
+      }
+      route.reverse();
     }
-    route.reverse();
-    return route;
+
+    if (this.routeCache.size >= 512) {
+      const oldestKey = this.routeCache.keys().next().value;
+      if (oldestKey !== undefined) this.routeCache.delete(oldestKey);
+    }
+    this.routeCache.set(cacheKey, route);
+    return route.length > 0 ? route.slice() : [];
   }
 
   private planNextTrip(ped: PedestrianAgent, currentKey: string) {

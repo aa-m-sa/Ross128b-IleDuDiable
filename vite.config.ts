@@ -143,6 +143,8 @@ function csvSyncPlugin(): Plugin {
 }
 
 export default defineConfig({
+  // Relative asset base so static builds work cleanly on any GitHub Pages subpath or custom domain
+  base: './',
   plugins: [react(), csvSyncPlugin()],
   build: {
     rollupOptions: {

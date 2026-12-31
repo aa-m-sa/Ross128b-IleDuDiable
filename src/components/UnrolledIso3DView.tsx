@@ -132,6 +132,10 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     originY - u * STEP_UY + v * STEP_VY - deckIdx * deckGap - zOff,
   ];
 
+  const isoSimCfgRef = useRef({ sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries });
+  isoSimCfgRef.current = { sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries };
+  const renderIsoSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
+
   // Imperative 60fps isometric SVG overlay synced with the shared station traffic simulation
   useEffect(() => {
     const g = simLayerRef.current;
@@ -185,9 +189,17 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
       let s = secRaw;
       if (s > SECTORS_COUNT + 0.5) s -= SECTORS_COUNT;
       const base = Math.max(1, Math.min(SECTORS_COUNT, Math.round(s)));
-      const idx = sectorToIdx.get(base);
+      const idx = isoSimCfgRef.current.sectorToIdx.get(base);
       if (idx === undefined) return null;
       return idx + 0.5 + (s - base);
+    };
+
+    const projectRef = (u: number, v: number, deckIdx: number, zOff = 0): [number, number] => {
+      const cfg = isoSimCfgRef.current;
+      return [
+        cfg.originX + u * STEP_U + v * STEP_VX,
+        cfg.originY - u * STEP_UY + v * STEP_VY - deckIdx * cfg.deckGap - zOff,
+      ];
     };
 
     const tramTiltDeg = (-Math.atan2(STEP_UY, STEP_U) * 180) / Math.PI;
@@ -197,9 +209,11 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     const pedFoc = new Uint8Array(pedEls.length).fill(2);
     for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
     const tramVis = new Uint8Array(tramEls.length).fill(2);
+    const tramFoc = new Uint8Array(tramEls.length).fill(2);
     const elevVis = new Uint8Array(elevEls.length).fill(2);
 
-    return trafficSim.subscribe((sim) => {
+    const renderTick = (sim: typeof simInit) => {
+      const cfg = isoSimCfgRef.current;
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
@@ -212,8 +226,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
           }
           continue;
         }
-        const [px, py] = project(u, pt.lane + 0.5, pt.deck - 1, pt.deckFrac * 4 + 1.5);
-        const onFocused = Math.round(pt.deck) === focusedDeck ? 1 : 0;
+        const [px, py] = projectRef(u, pt.lane + 0.5, pt.deck - 1, pt.deckFrac * 4 + 1.5);
+        const onFocused = Math.round(pt.deck) === cfg.focusedDeck ? 1 : 0;
         if (pedVis[i] !== 1) {
           pedVis[i] = 1;
           el.setAttribute('visibility', 'visible');
@@ -234,11 +248,12 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
 
       let tIdx = 0;
       for (const tram of sim.trams) {
+        const onFoc = cfg.focusedDeck === tram.deck ? 1 : 0;
         for (const carOff of [-0.14, 0.14]) {
           const curIdx = tIdx++;
           const el = tramEls[curIdx];
           if (!el) continue;
-          if (!showArteries) {
+          if (!cfg.showArteries) {
             if (tramVis[curIdx] !== 0) {
               tramVis[curIdx] = 0;
               el.setAttribute('visibility', 'hidden');
@@ -257,11 +272,14 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
             }
             continue;
           }
-          const [tx, ty] = project(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
+          const [tx, ty] = projectRef(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
           if (tramVis[curIdx] !== 1) {
             tramVis[curIdx] = 1;
             el.setAttribute('visibility', 'visible');
-            el.setAttribute('opacity', focusedDeck === tram.deck ? '1' : '0.32');
+          }
+          if (tramFoc[curIdx] !== onFoc) {
+            tramFoc[curIdx] = onFoc;
+            el.setAttribute('opacity', onFoc ? '1' : '0.32');
           }
           el.setAttribute(
             'transform',
@@ -281,7 +299,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
           }
           continue;
         }
-        const idx = sectorToIdx.get(sp.progradeSector);
+        const idx = cfg.sectorToIdx.get(sp.progradeSector);
         if (idx === undefined) {
           if (elevVis[i] !== 0) {
             elevVis[i] = 0;
@@ -290,7 +308,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
           continue;
         }
         const deckIdxFloat = Math.max(0, Math.min(3.5, ((1 - ev.radialT) / 0.28) * 3));
-        const [ex, ey] = project(idx, 2.5 + ev.sideOffset * 0.7, deckIdxFloat, 3);
+        const [ex, ey] = projectRef(idx, 2.5 + ev.sideOffset * 0.7, deckIdxFloat, 3);
         if (elevVis[i] !== 1) {
           elevVis[i] = 1;
           el.setAttribute('visibility', 'visible');
@@ -298,8 +316,16 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
         el.setAttribute('x', (ex - 2.75).toFixed(1));
         el.setAttribute('y', (ey - 2.75).toFixed(1));
       }
-    });
-  }, [trafficSim, trafficSim.version, sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries]);
+    };
+
+    renderIsoSimTickRef.current = renderTick;
+    return trafficSim.subscribe(renderTick);
+  }, [trafficSim, trafficSim.version]);
+
+  // Immediately refresh existing sim SVG nodes on deck/gap/artery toggle (zero DOM recreation!)
+  useEffect(() => {
+    renderIsoSimTickRef.current?.(trafficSim.simRef.current);
+  }, [sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries, trafficSim]);
 
   const polyPts = (pts: Array<[number, number]>) =>
     pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');

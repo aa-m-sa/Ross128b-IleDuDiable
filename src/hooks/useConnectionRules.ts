@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_CONNECTION_RULES, type ConnectionRules } from '../utils/connections';
+import bundledRules from '../../definitions/connection-rules.json';
 
 function mergeRules(raw: unknown): ConnectionRules {
   if (!raw || typeof raw !== 'object') return DEFAULT_CONNECTION_RULES;
@@ -29,9 +30,10 @@ function mergeRules(raw: unknown): ConnectionRules {
 }
 
 export function useConnectionRules(): ConnectionRules {
-  const [rules, setRules] = useState<ConnectionRules>(DEFAULT_CONNECTION_RULES);
+  const [rules, setRules] = useState<ConnectionRules>(() => mergeRules(bundledRules));
 
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     let cancelled = false;
     (async () => {
       try {
@@ -40,7 +42,7 @@ export function useConnectionRules(): ConnectionRules {
         const json = await res.json();
         if (!cancelled) setRules(mergeRules(json));
       } catch {
-        // Fallback to DEFAULT_CONNECTION_RULES in static builds
+        // Fallback to bundled connection-rules.json in static builds
       }
     })();
     return () => {

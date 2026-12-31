@@ -34,6 +34,7 @@ interface InspectorPanelProps {
   onCreateNew: () => void;
   onCreateMarker: () => void;
   onSelectLocation: (id: string) => void;
+  readOnly?: boolean;
 }
 
 const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
@@ -46,6 +47,7 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
   onCreateNew,
   onCreateMarker,
   onSelectLocation,
+  readOnly = false,
 }) => {
   const relevantWarnings = useMemo(
     () => (location ? warnings.filter((w) => w.locationIds.includes(location.id)) : warnings),
@@ -75,25 +77,38 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
   return (
     <aside className="inspector-panel">
       <div className="panel-header">
-        <h2>Inspector</h2>
-        <div className="header-actions">
-          <button type="button" className="secondary-btn" onClick={onCreateMarker} title="Drop a point-of-interest marker">
-            <MapPin size={13} />
-            <span>Marker</span>
-          </button>
-          <button type="button" className="primary-btn" onClick={onCreateNew} title="Add a new building or block">
-            <Plus size={14} />
-            <span>Block</span>
-          </button>
-        </div>
+        <h2>{readOnly ? 'Location Details' : 'Inspector'}</h2>
+        {!readOnly && (
+          <div className="header-actions">
+            <button type="button" className="secondary-btn" onClick={onCreateMarker} title="Drop a point-of-interest marker">
+              <MapPin size={13} />
+              <span>Marker</span>
+            </button>
+            <button type="button" className="primary-btn" onClick={onCreateNew} title="Add a new building or block">
+              <Plus size={14} />
+              <span>Block</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {!location ? (
         <div className="inspector-empty">
-          <p>Select any block, artery, or dock on the 2D or 3D maps — or drag across cells on the unrolled plan to create a new location.</p>
-          <p className="hint-text">
-            Edits automatically write back to <code>definitions/Ile du Diable locations.csv</code>, and external edits to that CSV reload live.
-          </p>
+          {readOnly ? (
+            <>
+              <p>Click any block, marker, artery, or shuttle dock on the 2D or 3D maps to inspect its details and walking connections.</p>
+              <p className="hint-text">
+                Use the <strong>Index</strong> sidebar on the left or the <strong>Legend</strong> filter in the top bar to search and spotlight locations across the station.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>Select any block, artery, or dock on the 2D or 3D maps — or drag across cells on the unrolled plan to create a new location.</p>
+              <p className="hint-text">
+                Edits automatically write back to <code>definitions/Ile du Diable locations.csv</code>, and external edits to that CSV reload live.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className="inspector-form">
@@ -181,14 +196,38 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
             </div>
           )}
 
-          <label className="field">
-            <span>Name</span>
-            <input
-              type="text"
-              value={location.name}
-              onChange={(e) => onUpdate(location.id, { name: e.target.value })}
-            />
-          </label>
+          {readOnly ? (
+            <div className="lore-card">
+              <h3 className="lore-title">{location.name}</h3>
+              <div className="lore-badges">
+                <span
+                  className="lore-badge"
+                  style={{
+                    borderColor: LOCATION_TYPE_STYLES[location.type].stroke,
+                    background: LOCATION_TYPE_STYLES[location.type].fill,
+                  }}
+                >
+                  {LOCATION_TYPE_STYLES[location.type].label}
+                </span>
+                <span className="lore-badge mono">{location.layer}</span>
+                <span className="lore-badge mono">{location.zone.replace('_', ' ')}</span>
+              </div>
+              {location.notes ? (
+                <p className="lore-notes">{location.notes}</p>
+              ) : (
+                <p className="lore-notes muted">No description recorded for this location.</p>
+              )}
+            </div>
+          ) : (
+            <>
+              <label className="field">
+                <span>Name</span>
+                <input
+                  type="text"
+                  value={location.name}
+                  onChange={(e) => onUpdate(location.id, { name: e.target.value })}
+                />
+              </label>
 
           <label className="field">
             <span>Short Name (Balloon Label — leave blank for auto)</span>
@@ -462,17 +501,19 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
             />
           </label>
 
-          <div className="inspector-footer">
-            <span className="id-pill">id: {location.id}</span>
-            <button
-              type="button"
-              className="danger-btn"
-              onClick={() => onDelete(location.id)}
-            >
-              <Trash2 size={14} />
-              <span>Delete</span>
-            </button>
-          </div>
+              <div className="inspector-footer">
+                <span className="id-pill">id: {location.id}</span>
+                <button
+                  type="button"
+                  className="danger-btn"
+                  onClick={() => onDelete(location.id)}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import {
@@ -28,6 +28,10 @@ import {
 import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import {
+  buildCutawaySelectedInterior,
+  buildRingSelectedInterior,
+} from '../utils/ortho3dSelection';
 
 interface Ortho3DViewProps {
   locations: StationLocation[];
@@ -244,6 +248,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const [explodeDecks, setExplodeDecks] = useState<number>(0); // 0..1
   const [explodeLanes, setExplodeLanes] = useState<number>(0); // 0..1
   const [explodeSectors, setExplodeSectors] = useState<number>(0); // 0..1
+  // Defer heavy 3D geometry rebuilds while dragging sliders so slider thumbs stay 60fps responsive
+  const deferredExplodeDecks = useDeferredValue(explodeDecks);
+  const deferredExplodeLanes = useDeferredValue(explodeLanes);
+  const deferredExplodeSectors = useDeferredValue(explodeSectors);
   const [followActiveSector, setFollowActiveSector] = useState<boolean>(true);
   const [manualSpinSector, setManualSpinSector] = useState<number>(1);
   const [camTargetY, setCamTargetY] = useState<number>(-RING_R_OUTER + 2.2); // default: bottom habited ring floor
@@ -300,14 +308,69 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   >(new Map());
   const rimNodesRef = useRef<Map<string, SVGTextElement>>(new Map());
   const pinCageRef = useRef<THREE.Object3D | null>(null);
+  const selectionGroupRef = useRef<THREE.Group | null>(null);
+  const [baseBuildVer, setBaseBuildVer] = useState<number>(0);
+  const sceneVisualsRef = useRef<{
+    mode: Mode3D;
+    isDark: boolean;
+    highlightColor: number;
+    edgeFrontDefault: THREE.LineBasicMaterial;
+    edgeBackDefault: THREE.LineBasicMaterial;
+    edgeFrontSelected: THREE.LineBasicMaterial;
+    edgeBackSelected: THREE.LineBasicMaterial;
+    tunnelCasingMat: THREE.LineBasicMaterial;
+    pinCageMat: THREE.LineBasicMaterial | null;
+    cutawayHlWireMat: THREE.LineBasicMaterial | null;
+    getBlockMat: (
+      color3d: string | number,
+      isSel: boolean,
+      isOnActiveDeck: boolean,
+      isAtrium: boolean,
+      isArtery: boolean,
+      cutaway: boolean,
+      hasSel: boolean
+    ) => THREE.MeshStandardMaterial;
+    buildingEntries: Map<
+      string,
+      {
+        type: LocationType;
+        color3d: string;
+        isAtrium: boolean;
+        isArtery: boolean;
+        coversActiveDeck: boolean;
+        cutaway: boolean;
+        meshes: THREE.Mesh[];
+        depthMeshes: THREE.Mesh[];
+        geometries: Array<{ geo: THREE.BufferGeometry; pos: THREE.Vector3; edgeAngle: number }>;
+      }
+    >;
+    dockEntries: Array<{ id: string; mesh: THREE.Mesh; color3d: string }>;
+    ringParams: {
+      sectorRad: number;
+      explodeStep: number;
+      laneExplodeStep: number;
+      sectorExplodeR: number;
+    };
+    cutawayParams: {
+      windowSectors: number[];
+      secW: number;
+      laneD: number;
+      deckH: number;
+      explodeY: number;
+      laneExplodeZ: number;
+      sectorExplodeX: number;
+      totalX: number;
+      totalZ: number;
+    };
+  } | null>(null);
   const lastPedInteriorRef = useRef<Uint8Array>(new Uint8Array(0));
   const lastPedThemeRef = useRef<'blueprint' | 'dark'>(theme);
-  const explodeDecksRef = useRef<number>(explodeDecks);
-  explodeDecksRef.current = explodeDecks;
-  const explodeLanesRef = useRef<number>(explodeLanes);
-  explodeLanesRef.current = explodeLanes;
-  const explodeSectorsRef = useRef<number>(explodeSectors);
-  explodeSectorsRef.current = explodeSectors;
+  const explodeDecksRef = useRef<number>(deferredExplodeDecks);
+  explodeDecksRef.current = deferredExplodeDecks;
+  const explodeLanesRef = useRef<number>(deferredExplodeLanes);
+  explodeLanesRef.current = deferredExplodeLanes;
+  const explodeSectorsRef = useRef<number>(deferredExplodeSectors);
+  explodeSectorsRef.current = deferredExplodeSectors;
   const windowSectorsRef = useRef<number[]>([]);
   const sharedSimRef = trafficSim.simRef;
   const simMeshesRef = useRef<{
@@ -1007,20 +1070,30 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const hullColor = isDark ? 0x1e293b : 0xe2e8f0;
     const highlightColor = isDark ? 0x38bdf8 : 0x0284c7;
 
-    // Dispose previous children cleanly (deduplicated so pooled materials dispose once)
+    // Dispose previous children cleanly (deduplicated so shared geometries/materials dispose once)
     const disposedMats = new Set<THREE.Material>();
+    const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposeMat = (m: THREE.Material) => {
       if (!disposedMats.has(m)) {
         disposedMats.add(m);
         m.dispose();
       }
     };
+    const disposeGeo = (g: THREE.BufferGeometry) => {
+      if (!disposedGeos.has(g)) {
+        disposedGeos.add(g);
+        g.dispose();
+      }
+    };
+    pinCageRef.current = null;
+    selectionGroupRef.current = null;
+    sceneVisualsRef.current = null;
     while (group.children.length > 0) {
       const child = group.children[0];
       group.remove(child);
       child.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
-          obj.geometry.dispose();
+          disposeGeo(obj.geometry);
           if (Array.isArray(obj.material)) {
             obj.material.forEach(disposeMat);
           } else {
@@ -1039,10 +1112,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const nextAnchors: LabelAnchor3D[] = [];
     const nextRimMarkers: RimMarker3D[] = [];
 
-    const hasSelection = selectedLocationId != null;
     const selectionOutlineColor = isDark ? 0xfbbf24 : 0xd97706;
 
-    // Pool MeshStandardMaterials by (type, selection, activeDeck, atrium, artery) to avoid 100+ duplicate shaders
+    // Pool MeshStandardMaterials by (type, selection, activeDeck, atrium, artery, cutaway, hasSel)
+    // Shared with selectionEffect so clicking a building swaps materials in-place (<1 ms, 0 rebuilds!)
     const blockMatPool = new Map<string, THREE.MeshStandardMaterial>();
     const getBlockMat = (
       color3d: string | number,
@@ -1050,9 +1123,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       isOnActiveDeck: boolean,
       isAtrium: boolean,
       isArtery: boolean,
-      cutaway = false
+      cutaway = false,
+      hasSel = false
     ): THREE.MeshStandardMaterial => {
-      const key = `${color3d}:${isSel ? 1 : 0}:${isOnActiveDeck ? 1 : 0}:${isAtrium ? 1 : 0}:${isArtery ? 1 : 0}:${cutaway ? 1 : 0}`;
+      const key = `${color3d}:${isSel ? 1 : 0}:${isOnActiveDeck ? 1 : 0}:${isAtrium ? 1 : 0}:${isArtery ? 1 : 0}:${cutaway ? 1 : 0}:${hasSel ? 1 : 0}`;
       const existing = blockMatPool.get(key);
       if (existing) return existing;
       const baseOpacity = !isOnActiveDeck
@@ -1060,16 +1134,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         : isSel
           ? 0.68
           : isAtrium
-            ? hasSelection
+            ? hasSel
               ? 0.11
               : cutaway
                 ? 0.24
                 : 0.26
             : isArtery
-              ? hasSelection
+              ? hasSel
                 ? 0.32
                 : 0.48
-              : hasSelection
+              : hasSel
                 ? 0.14
                 : cutaway
                   ? 0.38
@@ -1094,7 +1168,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const tunnelCasingMat = new THREE.LineBasicMaterial({
       color: isDark ? 0xe2e8f0 : 0x0f172a,
       transparent: true,
-      opacity: hasSelection ? 0.35 : 0.85,
+      opacity: 0.85,
     });
 
     // Bind to shared traffic simulation instance (pedestrians, trams, spoke elevators)
@@ -1120,7 +1194,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const edgeFrontDefault = new THREE.LineBasicMaterial({
       color: isDark ? 0xcbd5e1 : 0x0f172a,
       transparent: true,
-      opacity: hasSelection ? (isDark ? 0.24 : 0.26) : isDark ? 0.62 : 0.72,
+      opacity: isDark ? 0.62 : 0.72,
       depthTest: true,
       depthFunc: THREE.LessEqualDepth,
       depthWrite: false,
@@ -1128,7 +1202,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const edgeBackDefault = new THREE.LineBasicMaterial({
       color: isDark ? 0x64748b : 0x334155,
       transparent: true,
-      opacity: hasSelection ? 0.06 : isDark ? 0.14 : 0.15,
+      opacity: isDark ? 0.14 : 0.15,
       depthTest: true,
       depthFunc: THREE.GreaterDepth,
       depthWrite: false,
@@ -1156,11 +1230,101 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       depthWrite: false,
     });
 
+    // Per-location visual registry so selection & typeFilter update in-place (<1 ms, zero rebuild!)
+    const buildingEntries = new Map<
+      string,
+      {
+        type: LocationType;
+        color3d: string;
+        isAtrium: boolean;
+        isArtery: boolean;
+        coversActiveDeck: boolean;
+        cutaway: boolean;
+        meshes: THREE.Mesh[];
+        depthMeshes: THREE.Mesh[];
+        geometries: Array<{ geo: THREE.BufferGeometry; pos: THREE.Vector3; edgeAngle: number }>;
+      }
+    >();
+    const dockEntries: Array<{ id: string; mesh: THREE.Mesh; color3d: string }> = [];
+    let pinCageMat: THREE.LineBasicMaterial | null = null;
+    let cutawayHlWireMat: THREE.LineBasicMaterial | null = null;
+    const ringParams = {
+      sectorRad: (2 * Math.PI) / SECTORS_COUNT,
+      explodeStep: deferredExplodeDecks * 2.2,
+      laneExplodeStep: deferredExplodeLanes * 1.45,
+      sectorExplodeR: deferredExplodeSectors * 4.5,
+    };
+    const cutawayParams = {
+      windowSectors: [] as number[],
+      secW: 2.6,
+      laneD: 1.6,
+      deckH: 1.15,
+      explodeY: deferredExplodeDecks * 2.4,
+      laneExplodeZ: deferredExplodeLanes * 1.15,
+      sectorExplodeX: deferredExplodeSectors * 1.8,
+      totalX: 0,
+      totalZ: 0,
+    };
+
+    const registerBuildingPiece = (
+      loc: StationLocation,
+      color3d: string,
+      isAtrium: boolean,
+      isArtery: boolean,
+      coversActiveDeck: boolean,
+      cutaway: boolean,
+      mesh: THREE.Mesh,
+      depthMesh: THREE.Mesh | null,
+      geo: THREE.BufferGeometry,
+      pos: THREE.Vector3,
+      edgeAngle: number
+    ) => {
+      let rec = buildingEntries.get(loc.id);
+      if (!rec) {
+        rec = {
+          type: loc.type,
+          color3d,
+          isAtrium,
+          isArtery,
+          coversActiveDeck,
+          cutaway,
+          meshes: [],
+          depthMeshes: [],
+          geometries: [],
+        };
+        buildingEntries.set(loc.id, rec);
+      }
+      rec.meshes.push(mesh);
+      if (depthMesh) rec.depthMeshes.push(depthMesh);
+      rec.geometries.push({ geo, pos: pos.clone(), edgeAngle });
+    };
+
+    // Batch all non-selected building wireframes into 2 shared LineSegments draw calls (~500 draw calls -> 3!)
+    const batchedActiveEdgePos: number[] = [];
+    const batchedGhostEdgePos: number[] = [];
+    const pushEdgesToBatch = (
+      edgesGeo: THREE.EdgesGeometry,
+      pos: THREE.Vector3,
+      dest: number[]
+    ) => {
+      const attr = edgesGeo.getAttribute('position');
+      if (!attr) return;
+      const ox = pos.x;
+      const oy = pos.y;
+      const oz = pos.z;
+      for (let i = 0; i < attr.count; i++) {
+        dest.push(attr.getX(i) + ox, attr.getY(i) + oy, attr.getZ(i) + oz);
+      }
+    };
+
     const addDepthCuedBuilding = (
+      loc: StationLocation,
+      color3d: string,
+      isAtrium: boolean,
+      cutaway: boolean,
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
       pos: THREE.Vector3,
-      isSel: boolean,
       isOnActiveDeck: boolean,
       userData: { locationId: string; sector: number },
       clickable: boolean,
@@ -1175,10 +1339,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
       const edgesGeo = new THREE.EdgesGeometry(geo, edgeAngle);
       if (!isOnActiveDeck) {
-        const ghostEdges = new THREE.LineSegments(edgesGeo, edgeGhostMat);
-        ghostEdges.position.copy(pos);
-        ghostEdges.renderOrder = 4;
-        group.add(ghostEdges);
+        pushEdgesToBatch(edgesGeo, pos, batchedGhostEdgePos);
+        edgesGeo.dispose();
+        registerBuildingPiece(loc, color3d, isAtrium, false, false, cutaway, mesh, null, geo, pos, edgeAngle);
         return;
       }
 
@@ -1188,30 +1351,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       depthMesh.renderOrder = 3;
       group.add(depthMesh);
 
-      // Faint occluded (back) edges
-      const backEdges = new THREE.LineSegments(
-        edgesGeo,
-        isSel ? edgeBackSelected : edgeBackDefault
-      );
-      backEdges.position.copy(pos);
-      backEdges.renderOrder = 4;
-      group.add(backEdges);
-
-      // Crisp visible (front) edges
-      const frontEdges = new THREE.LineSegments(
-        edgesGeo,
-        isSel ? edgeFrontSelected : edgeFrontDefault
-      );
-      frontEdges.position.copy(pos);
-      frontEdges.renderOrder = 5;
-      group.add(frontEdges);
+      registerBuildingPiece(loc, color3d, isAtrium, false, true, cutaway, mesh, depthMesh, geo, pos, edgeAngle);
+      pushEdgesToBatch(edgesGeo, pos, batchedActiveEdgePos);
+      edgesGeo.dispose();
     };
 
     if (mode === 'ring') {
       const sectorRad = (2 * Math.PI) / SECTORS_COUNT;
-      const explodeStep = explodeDecks * 2.2;
-      const laneExplodeStep = explodeLanes * 1.45;
-      const sectorExplodeR = explodeSectors * 4.5;
+      const explodeStep = deferredExplodeDecks * 2.2;
+      const laneExplodeStep = deferredExplodeLanes * 1.45;
+      const sectorExplodeR = deferredExplodeSectors * 4.5;
 
       // Solid/translucent Outer Rim "Ground" Floor Shell at D1 outer hull (anchors buildings visually)
       {
@@ -1384,14 +1533,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           a0,
           a1
         );
-        const cage = new THREE.LineSegments(
-          new THREE.EdgesGeometry(geo),
-          new THREE.LineBasicMaterial({
-            color: highlightColor,
-            transparent: true,
-            opacity: hasSelection ? 0.26 : 0.65,
-          })
-        );
+        pinCageMat = new THREE.LineBasicMaterial({
+          color: highlightColor,
+          transparent: true,
+          opacity: 0.65,
+        });
+        const cage = new THREE.LineSegments(new THREE.EdgesGeometry(geo), pinCageMat);
         cage.rotation.y = -(pinnedSectorRef.current - 1) * sectorRad;
         pinCageRef.current = cage;
         group.add(cage);
@@ -1450,13 +1597,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         // Dock node on transfer ring
         const dock = transferDocks.find((d) => d.laneStart?.toUpperCase() === sp.id);
         if (dock) {
-          const isSel = dock.id === selectedLocationId;
           const style = LOCATION_TYPE_STYLES[dock.type];
           const dGeo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
           const dMat = new THREE.MeshStandardMaterial({
             color: style.color3d,
-            emissive: isSel ? highlightColor : 0x000000,
-            emissiveIntensity: isSel ? 0.35 : 0,
+            emissive: 0x000000,
+            emissiveIntensity: 0,
             roughness: 0.45,
           });
           const dMesh = new THREE.Mesh(dGeo, dMat);
@@ -1464,6 +1610,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           dMesh.userData = { locationId: dock.id };
           group.add(dMesh);
           clickableMeshesRef.current.push(dMesh);
+          dockEntries.push({ id: dock.id, mesh: dMesh, color3d: style.color3d });
         }
 
         // Explicit Spoke Elevator Terminals on D1 (Albert Blvd & Tram Hub) and D3 (Main Promenade),
@@ -1552,27 +1699,25 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         if (secs.length === 0 || lanes.length === 0 || decks.length === 0) continue;
 
         const style = LOCATION_TYPE_STYLES[loc.type];
-        const isSel = loc.id === selectedLocationId;
         const isArtery = loc.layer === 'artery';
         const isTransverse = isTransverseArtery(loc);
         const isAtrium = isOpenSpace(loc);
-        const matchesFilter = !typeFilter || isArtery || loc.type === typeFilter || isSel;
-        const isOnActiveDeck = locationCoversDeck(loc, activeDeck) && matchesFilter;
+        const isOnActiveDeck = locationCoversDeck(loc, activeDeck);
 
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
 
-        const mat = getBlockMat(style.color3d, isSel, isOnActiveDeck, isAtrium, isArtery, false);
+        const mat = getBlockMat(style.color3d, false, isOnActiveDeck, isAtrium, isArtery, false, false);
 
         // Split by deck when Explode Decks > 0
         const deckGroups: Array<[Deck, Deck]> =
-          explodeDecks > 0.02
+          deferredExplodeDecks > 0.02
             ? decks.map((d) => [d, d])
             : [[Math.min(...decks) as Deck, Math.max(...decks) as Deck]];
 
         // Split by lane when Explode Lanes > 0
         const laneGroups: Array<[number, number]> =
-          explodeLanes > 0.02
+          deferredExplodeLanes > 0.02
             ? lanes.map((l) => [laneIndex(l), laneIndex(l)])
             : [[lStartIdx, lEndIdx]];
 
@@ -1632,6 +1777,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 if (isOnActiveDeck && editArteries) {
                   clickableMeshesRef.current.push(mesh);
                 }
+                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, false, mesh, null, geo, blockPos, 22);
 
                 if (isTransverse) {
                   // Wrap enclosed lane segments of a Stellar-Boom corridor in tunnel casings
@@ -1694,21 +1840,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                     group.add(casing);
                   }
                 }
-                if (isSel) {
-                  const edges = new THREE.LineSegments(
-                    new THREE.EdgesGeometry(geo, 22),
-                    edgeFrontSelected
-                  );
-                  edges.position.copy(blockPos);
-                  edges.renderOrder = 5;
-                  group.add(edges);
-                }
               } else {
                 addDepthCuedBuilding(
+                  loc,
+                  style.color3d,
+                  isAtrium,
+                  false,
                   geo,
                   mat,
                   blockPos,
-                  isSel,
                   isOnActiveDeck,
                   { locationId: loc.id, sector: sStart },
                   isOnActiveDeck,
@@ -1757,13 +1897,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           roughness: 0.5,
           depthWrite: false,
         });
-        const tubeMatHighlight = new THREE.MeshStandardMaterial({
-          color: highlightColor,
-          emissive: highlightColor,
-          emissiveIntensity: 0.35,
-          roughness: 0.3,
-        });
         const upAxis = new THREE.Vector3(0, 1, 0);
+        const portalInstances: Array<{ pos: THREE.Vector3; quat: THREE.Quaternion }> = [];
 
         for (const conn of connections) {
           if (activeDeck !== 'all') {
@@ -1778,10 +1913,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               continue;
             }
           }
-          const isRelated =
-            selectedLocationId != null &&
-            (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
-          const mat = isRelated ? tubeMatHighlight : tubeMatDefault;
+          const isRelated = false;
+          const mat = tubeMatDefault;
 
           const toRingPos = (sector: number, laneIdx: number, deck: Deck, frac = 0.08) => {
             const rMid =
@@ -1882,7 +2015,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             const p2 = toRingPos(cb.sector, cb.laneIdx, conn.deck, 0.24);
 
             if (!isRelated) {
-              // Unselected direct doorway: crisp floor-standing rectangular doorway opening flush on shared wall
+              // Unselected direct doorway: collected into 1 InstancedMesh (~460 draw calls -> 1!)
               const wallNormal = new THREE.Vector3().subVectors(p2, p1);
               if (wallNormal.length() > 0.05) {
                 let mid = p1.clone().add(p2).multiplyScalar(0.5);
@@ -1892,12 +2025,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                   if (delta < -SECTORS_COUNT / 2) delta += SECTORS_COUNT;
                   mid = toRingPos(ca.sector + delta * 0.5, ca.laneIdx, conn.deck, 0.24);
                 }
-                const doorGeo = new THREE.BoxGeometry(0.26, 0.04, 0.32);
-                const door = new THREE.Mesh(doorGeo, diskMatDefault);
-                door.position.copy(mid);
-                door.quaternion.setFromUnitVectors(upAxis, wallNormal.normalize());
-                door.renderOrder = 2;
-                group.add(door);
+                const quat = new THREE.Quaternion().setFromUnitVectors(upAxis, wallNormal.normalize());
+                portalInstances.push({ pos: mid, quat });
               }
             } else {
               if (ca.laneIdx === cb.laneIdx && ca.sector !== cb.sector) {
@@ -1913,15 +2042,30 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
           }
         }
+
+        if (portalInstances.length > 0) {
+          const doorGeo = new THREE.BoxGeometry(0.26, 0.04, 0.32);
+          const doorInst = new THREE.InstancedMesh(doorGeo, diskMatDefault, portalInstances.length);
+          const dummy = new THREE.Object3D();
+          for (let i = 0; i < portalInstances.length; i++) {
+            dummy.position.copy(portalInstances[i].pos);
+            dummy.quaternion.copy(portalInstances[i].quat);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            doorInst.setMatrixAt(i, dummy.matrix);
+          }
+          doorInst.instanceMatrix.needsUpdate = true;
+          doorInst.renderOrder = 2;
+          group.add(doorInst);
+        }
       }
 
-      // Always-visible atrium / open-area perimeter balcony walkways & skylight mullions (even when unselected)
+      // Always-visible atrium / open-area perimeter balcony walkways & skylight mullions
       {
         const atriums = locations.filter(
           (l) =>
             l.zone === 'ring' &&
             (l.layer === 'atrium' || l.type === 'open_area') &&
-            l.id !== selectedLocationId &&
             locationCoversDeck(l, activeDeck)
         );
         const balcMat = new THREE.MeshStandardMaterial({
@@ -2048,463 +2192,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         }
       }
 
-      // Selected building interior architecture (only shown for the currently selected building to avoid clutter)
-      if (selectedLocationId) {
-        const selLoc = locations.find(
-          (l) =>
-            l.id === selectedLocationId &&
-            l.zone === 'ring' &&
-            l.layer !== 'artery' &&
-            l.layer !== 'marker' &&
-            l.type !== 'marker'
-        );
-        if (selLoc) {
-          const secs = expandSectors(selLoc.sectorStart, selLoc.sectorEnd);
-          const lanes = expandLanes(selLoc.laneStart, selLoc.laneEnd);
-          const decks = expandDecks(selLoc.deckStart, selLoc.deckEnd);
-          if (secs.length > 0 && lanes.length > 0 && decks.length > 0) {
-            const isAtrium = selLoc.layer === 'atrium' || selLoc.type === 'open_area';
-            // 4.5 m structural decks fit 2 compact 2.25 m sub-floors for space-efficient types,
-            // while athletics, emergency, diplomatic, medical, industrial, utility & atriums keep full 4.5 m ceilings
-            const dualSubFloors =
-              selLoc.type === 'building' ||
-              selLoc.type === 'residential' ||
-              selLoc.type === 'hospitality' ||
-              selLoc.type === 'commercial' ||
-              selLoc.type === 'security' ||
-              selLoc.type === 'education';
-            const lStart = laneIndex(lanes[0]);
-            const lEnd = laneIndex(lanes[lanes.length - 1]);
-            const midSec = secs[Math.floor(secs.length / 2)];
-            const midLane = (lStart + lEnd) / 2;
-            const segs = getSectorSegments(selLoc.sectorStart, selLoc.sectorEnd);
-            const upAxis = new THREE.Vector3(0, 1, 0);
-
-            const toRingIntPos = (sector: number, laneFloat: number, deck: Deck, deckFrac = 0.25) => {
-              const r =
-                RING_R_OUTER - (deck - 1) * (DECK_THICK + explodeStep) - DECK_THICK * deckFrac + sectorExplodeR;
-              const a = Math.PI / 2 - (sector - 0.5) * sectorRad;
-              const y = RING_WIDTH / 2 - (laneFloat + 0.5) * LANE_W + (2.5 - laneFloat) * laneExplodeStep;
-              return new THREE.Vector3(Math.cos(a) * r, y, -Math.sin(a) * r);
-            };
-
-            const floorMat = new THREE.MeshStandardMaterial({
-              color: isDark ? 0x94a3b8 : 0x334155,
-              transparent: true,
-              opacity: isDark ? 0.28 : 0.22,
-              depthWrite: false,
-              side: THREE.DoubleSide,
-              roughness: 0.7,
-            });
-            const floorEdgeMat = new THREE.LineBasicMaterial({
-              color: highlightColor,
-              transparent: true,
-              opacity: 0.55,
-            });
-            const coreMat = new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x0284c7,
-              emissiveIntensity: 0.3,
-              transparent: true,
-              opacity: 0.62,
-              roughness: 0.28,
-            });
-            const corridorMat = new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x0284c7,
-              emissiveIntensity: 0.3,
-              transparent: true,
-              opacity: 0.85,
-              roughness: 0.35,
-            });
-
-            // Flat curved floor-ribbon path helper (replaces round pipes for interior corridors!)
-            const addIntTube = (p1: THREE.Vector3, p2: THREE.Vector3, rad: number, mat: THREE.Material) => {
-              const dir = new THREE.Vector3().subVectors(p2, p1);
-              const len = dir.length();
-              if (len < 0.05) return;
-              // Vertical glass-framed lift cores / equipment columns render as clean rectangular prisms
-              const box = new THREE.BoxGeometry(rad * 1.6, len, rad * 1.6);
-              const m = new THREE.Mesh(box, mat);
-              m.position.copy(p1).add(p2).multiplyScalar(0.5);
-              m.quaternion.setFromUnitVectors(upAxis, dir.normalize());
-              m.renderOrder = 2;
-              group.add(m);
-            };
-
-            const addIntArcTube = (
-              sA: number,
-              sB: number,
-              laneFloat: number,
-              deck: Deck,
-              deckFrac: number,
-              rad: number,
-              mat: THREE.Material
-            ) => {
-              let delta = sB - sA;
-              if (delta > SECTORS_COUNT / 2) delta -= SECTORS_COUNT;
-              if (delta < -SECTORS_COUNT / 2) delta += SECTORS_COUNT;
-              if (Math.abs(delta) < 0.02) return;
-              const floorFrac = deckFrac >= 0.5 ? 0.52 : 0.05;
-              const rFloor =
-                RING_R_OUTER - (deck - 1) * (DECK_THICK + explodeStep) - DECK_THICK * floorFrac + sectorExplodeR;
-              const aA = Math.PI / 2 - (sA - 0.5) * sectorRad;
-              const aB = Math.PI / 2 - (sA + delta - 0.5) * sectorRad;
-              const yMid = RING_WIDTH / 2 - (laneFloat + 0.5) * LANE_W + (2.5 - laneFloat) * laneExplodeStep;
-              const halfW = Math.max(0.12, rad * 1.5);
-              const geo = createRingBlockGeometry(
-                rFloor - 0.035,
-                rFloor,
-                yMid - halfW,
-                yMid + halfW,
-                Math.min(aA, aB),
-                Math.max(aA, aB)
-              );
-              const m = new THREE.Mesh(geo, mat);
-              m.renderOrder = 2;
-              group.add(m);
-            };
-
-            const addIntLanePath = (
-              sector: number,
-              lA: number,
-              lB: number,
-              deck: Deck,
-              deckFrac: number,
-              halfArcFrac: number,
-              mat: THREE.Material
-            ) => {
-              if (Math.abs(lB - lA) < 0.02) return;
-              const floorFrac = deckFrac >= 0.5 ? 0.52 : 0.05;
-              const rFloor =
-                RING_R_OUTER - (deck - 1) * (DECK_THICK + explodeStep) - DECK_THICK * floorFrac + sectorExplodeR;
-              const aMid = Math.PI / 2 - (sector - 0.5) * sectorRad;
-              const yA = RING_WIDTH / 2 - (lA + 0.5) * LANE_W + (2.5 - lA) * laneExplodeStep;
-              const yB = RING_WIDTH / 2 - (lB + 0.5) * LANE_W + (2.5 - lB) * laneExplodeStep;
-              const geo = createRingBlockGeometry(
-                rFloor - 0.035,
-                rFloor,
-                Math.min(yA, yB),
-                Math.max(yA, yB),
-                aMid - sectorRad * halfArcFrac,
-                aMid + sectorRad * halfArcFrac
-              );
-              const m = new THREE.Mesh(geo, mat);
-              m.renderOrder = 2;
-              group.add(m);
-            };
-
-            const partitionPts: THREE.Vector3[] = [];
-            const addWall = (
-              sA: number,
-              lA: number,
-              sB: number,
-              lB: number,
-              d: Deck,
-              hBot = 0.08,
-              hTop = 0.88
-            ) => {
-              const p0 = toRingIntPos(sA, lA, d, hBot);
-              const p1 = toRingIntPos(sB, lB, d, hBot);
-              const p2 = toRingIntPos(sB, lB, d, hTop);
-              const p3 = toRingIntPos(sA, lA, d, hTop);
-              partitionPts.push(p0, p1, p1, p2, p2, p3, p3, p0);
-            };
-            const addFloorLine = (sA: number, lA: number, sB: number, lB: number, d: Deck) => {
-              partitionPts.push(
-                toRingIntPos(sA, lA, d, 0.12),
-                toRingIntPos(sB, lB, d, 0.12)
-              );
-            };
-
-            const sLo = secs[0];
-            const sHi = secs[secs.length - 1];
-            const sSpan = secs.length;
-            const lSpan = lanes.length;
-
-            // 1. Internal structural deck slabs + mid-deck sub-floors (2 x 2.25 m floors per 4.5 m deck)
-            const subFloorMat = new THREE.MeshStandardMaterial({
-              color: isDark ? 0x94a3b8 : 0x475569,
-              transparent: true,
-              opacity: isDark ? 0.18 : 0.14,
-              depthWrite: false,
-              side: THREE.DoubleSide,
-              roughness: 0.75,
-            });
-            const yTopB = RING_WIDTH / 2 - lStart * LANE_W - 0.1 + (2.5 - midLane) * laneExplodeStep;
-            const yBotB = RING_WIDTH / 2 - (lEnd + 1) * LANE_W + 0.1 + (2.5 - midLane) * laneExplodeStep;
-            for (const [s0, s1] of segs) {
-              const a0 = Math.PI / 2 - s1 * sectorRad;
-              const a1 = Math.PI / 2 - (s0 - 1) * sectorRad;
-              const aMid = (a0 + a1) / 2;
-              const offX = Math.cos(aMid) * sectorExplodeR;
-              const offZ = -Math.sin(aMid) * sectorExplodeR;
-
-              for (let di = 0; di < decks.length; di++) {
-                const d = decks[di];
-                // Structural deck floor between decks (di > 0)
-                if (di > 0) {
-                  const rFloor = RING_R_OUTER - (d - 1) * (DECK_THICK + explodeStep) - 0.04;
-                  if (isAtrium) {
-                    for (const by of [yTopB - 0.18, yBotB + 0.18]) {
-                      const balcGeo = createRingBlockGeometry(rFloor - 0.05, rFloor, by - 0.14, by + 0.14, a0, a1);
-                      const balc = new THREE.Mesh(balcGeo, floorMat);
-                      balc.position.set(offX, 0, offZ);
-                      balc.renderOrder = 2;
-                      group.add(balc);
-                    }
-                  } else {
-                    const slabGeo = createRingBlockGeometry(rFloor - 0.05, rFloor, yBotB, yTopB, a0, a1);
-                    const slab = new THREE.Mesh(slabGeo, floorMat);
-                    slab.position.set(offX, 0, offZ);
-                    slab.renderOrder = 2;
-                    group.add(slab);
-                    const slabEdges = new THREE.LineSegments(new THREE.EdgesGeometry(slabGeo, 25), floorEdgeMat);
-                    slabEdges.position.set(offX, 0, offZ);
-                    slabEdges.renderOrder = 2;
-                    group.add(slabEdges);
-                  }
-                }
-
-                // Mid-deck sub-floor at 2.25 m height inside each 4.5 m deck for dual-floor types
-                if (dualSubFloors) {
-                  const rSub = RING_R_OUTER - (d - 1) * (DECK_THICK + explodeStep) - DECK_THICK * 0.5;
-                  if (selLoc.type === 'commercial') {
-                    // Commercial mezzanine galleries along both sides, keeping central arcade open
-                    const mezzDepth = Math.max(0.22, (yTopB - yBotB) * 0.34);
-                    for (const [mBot, mTop] of [
-                      [yTopB - mezzDepth, yTopB],
-                      [yBotB, yBotB + mezzDepth],
-                    ]) {
-                      const mGeo = createRingBlockGeometry(rSub - 0.03, rSub, mBot, mTop, a0, a1);
-                      const mMesh = new THREE.Mesh(mGeo, subFloorMat);
-                      mMesh.position.set(offX, 0, offZ);
-                      mMesh.renderOrder = 2;
-                      group.add(mMesh);
-                    }
-                  } else {
-                    const subGeo = createRingBlockGeometry(rSub - 0.03, rSub, yBotB, yTopB, a0, a1);
-                    const subMesh = new THREE.Mesh(subGeo, subFloorMat);
-                    subMesh.position.set(offX, 0, offZ);
-                    subMesh.renderOrder = 2;
-                    group.add(subMesh);
-                  }
-                }
-              }
-            }
-
-            // 2. Internal vertical lift / stair core (also connects the 2 sub-floors inside a single 4.5 m deck)
-            if ((decks.length >= 2 || dualSubFloors) && !isAtrium) {
-              const dLo = Math.min(...decks) as Deck;
-              const dHi = Math.max(...decks) as Deck;
-              const coreRad =
-                selLoc.type === 'medical' || selLoc.type === 'emergency'
-                  ? 0.3
-                  : selLoc.type === 'building'
-                    ? 0.24
-                    : 0.19;
-              addIntTube(
-                toRingIntPos(midSec, midLane, dLo, 0.12),
-                toRingIntPos(midSec, midLane, dHi, 0.88),
-                coreRad,
-                coreMat
-              );
-            }
-
-            // 3. Type-specific plausible interior architecture on each spanned deck (2 sub-floors where applicable)
-            for (const d of decks) {
-              const subLevels: Array<[number, number, number]> = dualSubFloors
-                ? [
-                    [0.06, 0.45, 0.22],
-                    [0.54, 0.92, 0.7],
-                  ]
-                : [[0.08, 0.88, 0.35]];
-
-              if (selLoc.type === 'commercial') {
-                // Lower bazaar floor + upper mezzanine shopping galleries (curved along ring arc)
-                for (const [hB, hT, hC] of subLevels) {
-                  if (sSpan > 1) {
-                    addIntArcTube(sLo - 0.35, sHi + 0.35, midLane, d, hC, hB < 0.5 ? 0.12 : 0.08, corridorMat);
-                  }
-                  for (const s of secs) {
-                    if (hB < 0.5) {
-                      addIntLanePath(s, lStart - 0.35, lEnd + 0.35, d, hC, 0.075, corridorMat);
-                    }
-                    for (const sub of [-0.32, 0.32]) {
-                      if (lSpan >= 2) {
-                        addWall(s + sub, lStart - 0.4, s + sub, midLane - 0.15, d, hB, hT);
-                        addWall(s + sub, midLane + 0.15, s + sub, lEnd + 0.4, d, hB, hT);
-                      } else {
-                        addWall(s + sub, lStart - 0.4, s + sub, lStart - 0.12, d, hB, hT);
-                        addWall(s + sub, lStart + 0.12, s + sub, lStart + 0.4, d, hB, hT);
-                      }
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'building') {
-                // Space-efficient office building: 2 stacked 2.25 m office floors per deck (curved corridor)
-                for (const [hB, hT, hC] of subLevels) {
-                  if (sSpan > 1) {
-                    addIntArcTube(sLo - 0.3, sHi + 0.3, midLane, d, hC, 0.075, corridorMat);
-                  }
-                  for (const s of secs) {
-                    for (const sub of [-0.45, 0, 0.45]) {
-                      addWall(s + sub, lStart - 0.42, s + sub, midLane - 0.12, d, hB, hT);
-                      addWall(s + sub, midLane + 0.12, s + sub, lEnd + 0.42, d, hB, hT);
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'residential' || selLoc.type === 'hospitality') {
-                // 2 stacked apartment / hotel room tiers per 4.5 m deck (curved corridor)
-                const suiteStep = selLoc.type === 'hospitality' ? [-0.35, 0.0, 0.35] : [-0.25, 0.25];
-                for (const [hB, hT, hC] of subLevels) {
-                  if (sSpan > 1) {
-                    addIntArcTube(sLo - 0.3, sHi + 0.3, midLane, d, hC, 0.08, corridorMat);
-                  }
-                  for (const s of secs) {
-                    for (const sub of suiteStep) {
-                      addWall(s + sub, lStart - 0.42, s + sub, midLane - 0.14, d, hB, hT);
-                      addWall(s + sub, midLane + 0.14, s + sub, lEnd + 0.42, d, hB, hT);
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'medical') {
-                // Full 4.5 m ceiling clinical spine (curved) + symmetric ward bays
-                if (sSpan > 1) {
-                  addIntArcTube(sLo - 0.35, sHi + 0.35, midLane, d, 0.35, 0.15, corridorMat);
-                }
-                for (const s of secs) {
-                  addWall(s - 0.42, lStart - 0.4, s - 0.42, midLane - 0.18, d, 0.08, 0.85);
-                  addWall(s - 0.42, midLane + 0.18, s - 0.42, lEnd + 0.4, d, 0.08, 0.85);
-                }
-              } else if (selLoc.type === 'security') {
-                // 2-tier stacked detention / security gallery per deck
-                for (const [hB, hT] of subLevels) {
-                  for (const s of secs) {
-                    addWall(s - 0.35, lStart - 0.38, s + 0.35, lStart - 0.38, d, hB, hT);
-                    addWall(s - 0.35, lEnd + 0.38, s + 0.35, lEnd + 0.38, d, hB, hT);
-                    addWall(s, lStart - 0.38, s, lEnd + 0.38, d, hB, hT);
-                  }
-                }
-              } else if (selLoc.type === 'emergency') {
-                // Full 4.5 m open rapid-response apparatus bay (curved launch lane)
-                if (sSpan > 1) {
-                  addIntArcTube(sLo - 0.35, sHi + 0.35, midLane, d, 0.35, 0.16, corridorMat);
-                }
-                addFloorLine(sLo - 0.4, lStart - 0.3, sHi + 0.4, lStart - 0.3, d);
-                addFloorLine(sLo - 0.4, lEnd + 0.3, sHi + 0.4, lEnd + 0.3, d);
-              } else if (selLoc.type === 'diplomatic') {
-                // Full 4.5 m ceremonial reception hall + perimeter chancery walls
-                addFloorLine(sLo - 0.25, lStart - 0.15, sHi + 0.25, lStart - 0.15, d);
-                addFloorLine(sLo - 0.25, lEnd + 0.15, sHi + 0.25, lEnd + 0.15, d);
-                addWall(sLo - 0.25, lStart - 0.15, sLo - 0.25, lEnd + 0.15, d, 0.08, 0.88);
-                addWall(sHi + 0.25, lStart - 0.15, sHi + 0.25, lEnd + 0.15, d, 0.08, 0.88);
-              } else if (selLoc.type === 'athletics') {
-                // Full 4.5 m unobstructed arena / court floor
-                addFloorLine(sLo - 0.38, lStart - 0.32, sHi + 0.38, lStart - 0.32, d);
-                addFloorLine(sLo - 0.38, lEnd + 0.32, sHi + 0.38, lEnd + 0.32, d);
-                addFloorLine(sLo - 0.38, lStart - 0.32, sLo - 0.38, lEnd + 0.32, d);
-                addFloorLine(sHi + 0.38, lStart - 0.32, sHi + 0.38, lEnd + 0.32, d);
-                addFloorLine(midSec, lStart - 0.32, midSec, lEnd + 0.32, d);
-              } else if (selLoc.type === 'education') {
-                // 2 stacked classroom/seminar tiers per deck (curved concourse)
-                for (const [hB, hT, hC] of subLevels) {
-                  if (sSpan > 1) {
-                    addIntArcTube(sLo - 0.35, sHi + 0.35, midLane, d, hC, 0.1, corridorMat);
-                  }
-                  for (let i = 0; i < secs.length; i += 2) {
-                    const s = secs[i];
-                    addWall(s, lStart - 0.4, s, midLane - 0.16, d, hB, hT);
-                    addWall(s, midLane + 0.16, s, lEnd + 0.4, d, hB, hT);
-                  }
-                }
-              } else if (selLoc.type === 'industrial' || selLoc.type === 'utility') {
-                // Full 4.5 m plant machinery / life-support tank modules
-                const plantMat = new THREE.MeshStandardMaterial({
-                  color: isDark ? 0x64748b : 0x475569,
-                  transparent: true,
-                  opacity: 0.72,
-                  roughness: 0.5,
-                });
-                for (const s of secs) {
-                  for (const ln of lanes) {
-                    const li = laneIndex(ln);
-                    addIntTube(
-                      toRingIntPos(s, li, d, 0.15),
-                      toRingIntPos(s, li, d, 0.85),
-                      0.26,
-                      plantMat
-                    );
-                  }
-                }
-              } else if (isAtrium && d === Math.max(...decks)) {
-                for (const s of secs) {
-                  partitionPts.push(
-                    toRingIntPos(s, lStart - 0.42, d, 0.94),
-                    toRingIntPos(s, lEnd + 0.42, d, 0.94)
-                  );
-                }
-              }
-            }
-
-            if (partitionPts.length > 0) {
-              const partGeo = new THREE.BufferGeometry().setFromPoints(partitionPts);
-              const partLines = new THREE.LineSegments(
-                partGeo,
-                new THREE.LineBasicMaterial({
-                  color: isDark ? 0xe2e8f0 : 0x1e293b,
-                  transparent: true,
-                  opacity: isDark ? 0.5 : 0.42,
-                })
-              );
-              partLines.renderOrder = 2;
-              group.add(partLines);
-            }
-
-            // 3. Internal spine corridors linking the central core seamlessly into each exterior connector
-            const selConns = connections.filter(
-              (c) => c.fromId === selLoc.id || c.toId === selLoc.id
-            );
-            const seenEntries = new Set<string>();
-            for (const c of selConns) {
-              if (!decks.includes(c.deck)) continue;
-              const isFrom = c.fromId === selLoc.id;
-              const entryPt = isFrom ? c.path[0] : c.path[c.path.length - 1];
-              const nextPt = isFrom ? c.path[1] : c.path[c.path.length - 2];
-              if (!entryPt) continue;
-              const key = `${c.deck}:${entryPt.sector}:${entryPt.laneIdx}:${nextPt?.sector ?? ''}:${nextPt?.laneIdx ?? ''}`;
-              if (seenEntries.has(key)) continue;
-              seenEntries.add(key);
-
-              // Flat floor-level internal hallways connecting core seamlessly to exterior doorway/alley
-              addIntLanePath(midSec, midLane, entryPt.laneIdx, c.deck, 0.08, 0.08, corridorMat);
-              addIntArcTube(midSec, entryPt.sector, entryPt.laneIdx, c.deck, 0.08, 0.11, corridorMat);
-
-              if (nextPt) {
-                if (c.kind === 'direct') {
-                  if (entryPt.laneIdx === nextPt.laneIdx && entryPt.sector !== nextPt.sector) {
-                    let delta = nextPt.sector - entryPt.sector;
-                    if (delta > SECTORS_COUNT / 2) delta -= SECTORS_COUNT;
-                    if (delta < -SECTORS_COUNT / 2) delta += SECTORS_COUNT;
-                    const sWall = entryPt.sector + delta * 0.5;
-                    addIntArcTube(entryPt.sector, sWall, entryPt.laneIdx, c.deck, 0.08, 0.11, corridorMat);
-                  } else {
-                    addIntLanePath(
-                      entryPt.sector,
-                      entryPt.laneIdx,
-                      (entryPt.laneIdx + nextPt.laneIdx) / 2,
-                      c.deck,
-                      0.08,
-                      0.08,
-                      corridorMat
-                    );
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+      // Selected building interior architecture rendered dynamically in selectionGroupRef
 
       // Glowing 3D POI marker nodes positioned directly inside their (sector, lane, deck) cell
       const ringMarkers = locations.filter(
@@ -2524,16 +2212,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const mz = -Math.sin(midAngle) * rMid;
 
         const style = LOCATION_TYPE_STYLES[m.type];
-        const isSel = m.id === selectedLocationId;
         addGlowingNode(
           group,
           clickableMeshesRef.current,
           glowTex,
           new THREE.Vector3(mx, yLane, mz),
-          isSel ? 0.48 : 0.38,
+          0.38,
           style.color3d,
-          isSel ? highlightColor : style.color3d,
-          isSel,
+          style.color3d,
+          false,
           { locationId: m.id, sector: m.sectorStart, isMarker: true }
         );
         const shortLabel = getShortLabel(m, 13);
@@ -2615,12 +2302,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const secW = 2.6;
       const laneD = 1.6;
       const deckH = 1.15;
-      const explodeY = explodeDecks * 2.4;
-      const laneExplodeZ = explodeLanes * 1.15;
-      const sectorExplodeX = explodeSectors * 1.8;
+      const explodeY = deferredExplodeDecks * 2.4;
+      const laneExplodeZ = deferredExplodeLanes * 1.15;
+      const sectorExplodeX = deferredExplodeSectors * 1.8;
 
       const totalX = windowSectors.length * (secW + sectorExplodeX);
       const totalZ = LANES.length * (laneD + laneExplodeZ);
+      cutawayParams.windowSectors = windowSectors;
+      cutawayParams.totalX = totalX;
+      cutawayParams.totalZ = totalZ;
 
       // Cutaway orientation markers (STELLAR / BOOM + center sector)
       nextRimMarkers.push(
@@ -2671,18 +2361,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         group.add(gridWire);
       }
 
-      // Highlight active center sector column (dimmed when a building is selected, matching Full Ring)
+      // Highlight active center sector column (dimmed in-place when a building is selected)
       {
         const totalY = 4 * deckH + 3 * explodeY;
         const hlGeo = new THREE.BoxGeometry(secW, totalY + 0.3, totalZ + 0.2);
-        const hlWire = new THREE.LineSegments(
-          new THREE.EdgesGeometry(hlGeo),
-          new THREE.LineBasicMaterial({
-            color: highlightColor,
-            transparent: true,
-            opacity: selectedLocationId ? 0.26 : 0.85,
-          })
-        );
+        cutawayHlWireMat = new THREE.LineBasicMaterial({
+          color: highlightColor,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const hlWire = new THREE.LineSegments(new THREE.EdgesGeometry(hlGeo), cutawayHlWireMat);
         hlWire.position.set(0, totalY / 2, 0);
         group.add(hlWire);
       }
@@ -2703,25 +2391,23 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         if (lanes.length === 0 || decks.length === 0) continue;
 
         const style = LOCATION_TYPE_STYLES[loc.type];
-        const isSel = loc.id === selectedLocationId;
         const isArtery = loc.layer === 'artery';
         const isTransverse = isTransverseArtery(loc);
         const isAtrium = isOpenSpace(loc);
-        const matchesFilter = !typeFilter || isArtery || loc.type === typeFilter || isSel;
-        const isOnActiveDeck = locationCoversDeck(loc, activeDeck) && matchesFilter;
+        const isOnActiveDeck = locationCoversDeck(loc, activeDeck);
 
         const lStartIdx = laneIndex(lanes[0]);
         const lEndIdx = laneIndex(lanes[lanes.length - 1]);
 
-        const mat = getBlockMat(style.color3d, isSel, isOnActiveDeck, isAtrium, isArtery, true);
+        const mat = getBlockMat(style.color3d, false, isOnActiveDeck, isAtrium, isArtery, true, false);
 
         const deckGroups: Array<[Deck, Deck]> =
-          explodeDecks > 0.02
+          deferredExplodeDecks > 0.02
             ? decks.map((d) => [d, d])
             : [[Math.min(...decks) as Deck, Math.max(...decks) as Deck]];
 
         const laneGroups: Array<[number, number]> =
-          explodeLanes > 0.02
+          deferredExplodeLanes > 0.02
             ? lanes.map((l) => [laneIndex(l), laneIndex(l)])
             : [[lStartIdx, lEndIdx]];
 
@@ -2760,6 +2446,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 if (isOnActiveDeck && editArteries) {
                   clickableMeshesRef.current.push(mesh);
                 }
+                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, true, mesh, null, boxGeo, boxPos, 15);
                 const { mode: pMode } = getArteryPassageMode(locations, sec, lanes[0], dLo);
                 if (pMode === 'tunnel') {
                   const casingGeo = new THREE.BoxGeometry(
@@ -2774,21 +2461,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                   casing.position.set(xCenter, yBot + Math.max(0.4, tunnelH) / 2, zCenter);
                   casing.renderOrder = 4;
                   group.add(casing);
-                } else if (isSel) {
-                  const edges = new THREE.LineSegments(
-                    new THREE.EdgesGeometry(boxGeo),
-                    edgeFrontSelected
-                  );
-                  edges.position.copy(boxPos);
-                  edges.renderOrder = 5;
-                  group.add(edges);
                 }
               } else {
                 addDepthCuedBuilding(
+                  loc,
+                  style.color3d,
+                  isAtrium,
+                  true,
                   boxGeo,
                   mat,
                   boxPos,
-                  isSel,
                   isOnActiveDeck,
                   { locationId: loc.id, sector: sec },
                   isOnActiveDeck,
@@ -2896,6 +2578,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           group.add(m);
         };
 
+        const cutPortals: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+
         for (const conn of connections) {
           if (activeDeck !== 'all') {
             if (conn.kind === 'vertical_lift' && conn.deckTo != null) {
@@ -2909,10 +2593,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               continue;
             }
           }
-          const isRelated =
-            selectedLocationId != null &&
-            (conn.fromId === selectedLocationId || conn.toId === selectedLocationId);
-          const mat = isRelated ? pathMatHighlight : pathMatDefault;
+          const isRelated = false;
+          const mat = pathMatDefault;
 
           if (conn.kind === 'vertical_lift' && conn.deckTo != null) {
             const pt = conn.path[0];
@@ -2952,17 +2634,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               if (dist > 0.05 && dist <= secPitch * 2.5) {
                 const mid = p1.clone().add(p2).multiplyScalar(0.5);
                 if (!isRelated) {
-                  // Floor-standing rectangular doorway portal flush on the shared wall
+                  // Collect into 1 InstancedMesh (~150+ draw calls -> 1!)
                   const alongX = Math.abs(dx) >= Math.abs(dz);
-                  const portalGeo = new THREE.BoxGeometry(
-                    alongX ? 0.04 : 0.26,
-                    0.32,
-                    alongX ? 0.26 : 0.04
-                  );
-                  const portal = new THREE.Mesh(portalGeo, portalMatDefault);
-                  portal.position.set(mid.x, mid.y + 0.14, mid.z);
-                  portal.renderOrder = 2;
-                  group.add(portal);
+                  cutPortals.push({ x: mid.x, y: mid.y + 0.14, z: mid.z, rotY: alongX ? 0 : Math.PI / 2 });
                 } else {
                   addFloorRibbon(p1.clone().lerp(mid, 0.55), p2.clone().lerp(mid, 0.55), 0.3, mat);
                 }
@@ -2970,15 +2644,31 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             }
           }
         }
+
+        if (cutPortals.length > 0) {
+          const portalGeo = new THREE.BoxGeometry(0.04, 0.32, 0.26);
+          const portalInst = new THREE.InstancedMesh(portalGeo, portalMatDefault, cutPortals.length);
+          const dummy = new THREE.Object3D();
+          for (let i = 0; i < cutPortals.length; i++) {
+            const p = cutPortals[i];
+            dummy.position.set(p.x, p.y, p.z);
+            dummy.rotation.set(0, p.rotY, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            portalInst.setMatrixAt(i, dummy.matrix);
+          }
+          portalInst.instanceMatrix.needsUpdate = true;
+          portalInst.renderOrder = 2;
+          group.add(portalInst);
+        }
       }
 
-      // Always-visible atrium / open-area perimeter balcony walkways in Cutaway mode (even when unselected)
+      // Always-visible atrium / open-area perimeter balcony walkways in Cutaway mode
       {
         const atriums = locations.filter(
           (l) =>
             l.zone === 'ring' &&
             (l.layer === 'atrium' || l.type === 'open_area') &&
-            l.id !== selectedLocationId &&
             locationCoversDeck(l, activeDeck)
         );
         const balcMat = new THREE.MeshStandardMaterial({
@@ -3085,380 +2775,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         }
       }
 
-      // Selected building interior architecture (Cutaway mode)
-      if (selectedLocationId) {
-        const selLoc = locations.find(
-          (l) =>
-            l.id === selectedLocationId &&
-            l.zone === 'ring' &&
-            l.layer !== 'artery' &&
-            l.layer !== 'marker' &&
-            l.type !== 'marker'
-        );
-        if (selLoc) {
-          const locSecs = new Set(expandSectors(selLoc.sectorStart, selLoc.sectorEnd));
-          const visIndices = windowSectors
-            .map((s, idx) => (locSecs.has(s) ? idx : -1))
-            .filter((idx) => idx >= 0);
-          const lanes = expandLanes(selLoc.laneStart, selLoc.laneEnd);
-          const decks = expandDecks(selLoc.deckStart, selLoc.deckEnd);
-
-          if (visIndices.length > 0 && lanes.length > 0 && decks.length > 0) {
-            const isAtrium = selLoc.layer === 'atrium' || selLoc.type === 'open_area';
-            const dualSubFloors =
-              selLoc.type === 'building' ||
-              selLoc.type === 'residential' ||
-              selLoc.type === 'hospitality' ||
-              selLoc.type === 'commercial' ||
-              selLoc.type === 'security' ||
-              selLoc.type === 'education';
-            const lStart = laneIndex(lanes[0]);
-            const lEnd = laneIndex(lanes[lanes.length - 1]);
-            const secPitch = secW + sectorExplodeX;
-            const lanePitch = laneD + laneExplodeZ;
-            const midIdx = visIndices[Math.floor(visIndices.length / 2)];
-            const midLane = (lStart + lEnd) / 2;
-
-            const toCutIntPos = (wIdx: number, laneFloat: number, deck: Deck, frac = 0.06) =>
-              new THREE.Vector3(
-                -totalX / 2 + (wIdx + 0.5) * secPitch,
-                (deck - 1) * (deckH + explodeY) + deckH * frac,
-                -totalZ / 2 + (laneFloat + 0.5) * lanePitch
-              );
-
-            const floorMat = new THREE.MeshStandardMaterial({
-              color: isDark ? 0x94a3b8 : 0x334155,
-              transparent: true,
-              opacity: isDark ? 0.28 : 0.22,
-              depthWrite: false,
-              roughness: 0.7,
-            });
-            const floorEdgeMat = new THREE.LineBasicMaterial({
-              color: highlightColor,
-              transparent: true,
-              opacity: 0.55,
-            });
-            const coreMat = new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x0284c7,
-              emissiveIntensity: 0.25,
-              transparent: true,
-              opacity: 0.45,
-              roughness: 0.25,
-              depthWrite: false,
-            });
-            const coreEdgeMat = new THREE.LineBasicMaterial({
-              color: 0x0284c7,
-              transparent: true,
-              opacity: 0.85,
-            });
-            const corridorMat = new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x0284c7,
-              emissiveIntensity: 0.25,
-              transparent: true,
-              opacity: 0.72,
-              roughness: 0.4,
-              depthWrite: false,
-            });
-
-            const addCutFlatPath = (p1: THREE.Vector3, p2: THREE.Vector3, width: number, mat: THREE.Material) => {
-              const dx = p2.x - p1.x;
-              const dz = p2.z - p1.z;
-              const len = Math.hypot(dx, dz);
-              if (len < 0.05) return;
-              const geo = new THREE.BoxGeometry(
-                Math.abs(dx) >= Math.abs(dz) ? len + width * 0.4 : width,
-                0.04,
-                Math.abs(dz) > Math.abs(dx) ? len + width * 0.4 : width
-              );
-              const m = new THREE.Mesh(geo, mat);
-              m.position.set((p1.x + p2.x) / 2, p1.y, (p1.z + p2.z) / 2);
-              m.renderOrder = 2;
-              group.add(m);
-            };
-
-            const addCutBoxPrism = (
-              pBot: THREE.Vector3,
-              pTop: THREE.Vector3,
-              size: number,
-              mat: THREE.Material,
-              edgeMat?: THREE.LineBasicMaterial
-            ) => {
-              const h = Math.abs(pTop.y - pBot.y);
-              if (h < 0.05) return;
-              const geo = new THREE.BoxGeometry(size, h, size);
-              const m = new THREE.Mesh(geo, mat);
-              m.position.set(pBot.x, (pBot.y + pTop.y) / 2, pBot.z);
-              m.renderOrder = 2;
-              group.add(m);
-              if (edgeMat) {
-                const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
-                edges.position.copy(m.position);
-                edges.renderOrder = 2;
-                group.add(edges);
-              }
-            };
-
-            const xMin = -totalX / 2 + visIndices[0] * secPitch + 0.08;
-            const xMax = -totalX / 2 + (visIndices[visIndices.length - 1] + 1) * secPitch - 0.08;
-            const zMin = -totalZ / 2 + lStart * lanePitch + 0.1;
-            const zMax = -totalZ / 2 + (lEnd + 1) * lanePitch - 0.1;
-            const spanX = Math.max(0.2, xMax - xMin);
-            const spanZ = Math.max(0.2, zMax - zMin);
-
-            // 1. Internal structural deck slabs + mid-deck 2.25 m sub-floors
-            const subFloorMat = new THREE.MeshStandardMaterial({
-              color: isDark ? 0x94a3b8 : 0x475569,
-              transparent: true,
-              opacity: isDark ? 0.18 : 0.14,
-              depthWrite: false,
-              roughness: 0.75,
-            });
-            for (let di = 0; di < decks.length; di++) {
-              const d = decks[di];
-              if (di > 0) {
-                const yFloor = (d - 1) * (deckH + explodeY) + 0.04;
-                if (isAtrium) {
-                  for (const bz of [zMin + 0.18, zMax - 0.18]) {
-                    const bGeo = new THREE.BoxGeometry(spanX, 0.06, 0.28);
-                    const bMesh = new THREE.Mesh(bGeo, floorMat);
-                    bMesh.position.set((xMin + xMax) / 2, yFloor, bz);
-                    bMesh.renderOrder = 2;
-                    group.add(bMesh);
-                  }
-                } else {
-                  const sGeo = new THREE.BoxGeometry(spanX, 0.06, spanZ);
-                  const sMesh = new THREE.Mesh(sGeo, floorMat);
-                  sMesh.position.set((xMin + xMax) / 2, yFloor, (zMin + zMax) / 2);
-                  sMesh.renderOrder = 2;
-                  group.add(sMesh);
-                  const sEdges = new THREE.LineSegments(new THREE.EdgesGeometry(sGeo), floorEdgeMat);
-                  sEdges.position.copy(sMesh.position);
-                  sEdges.renderOrder = 2;
-                  group.add(sEdges);
-                }
-              }
-
-              if (dualSubFloors) {
-                const ySub = (d - 1) * (deckH + explodeY) + deckH * 0.5;
-                if (selLoc.type === 'commercial') {
-                  const mezzD = Math.max(0.24, spanZ * 0.34);
-                  for (const mz of [zMin + mezzD / 2, zMax - mezzD / 2]) {
-                    const mGeo = new THREE.BoxGeometry(spanX, 0.04, mezzD);
-                    const mMesh = new THREE.Mesh(mGeo, subFloorMat);
-                    mMesh.position.set((xMin + xMax) / 2, ySub, mz);
-                    mMesh.renderOrder = 2;
-                    group.add(mMesh);
-                  }
-                } else {
-                  const subGeo = new THREE.BoxGeometry(spanX, 0.04, spanZ);
-                  const subMesh = new THREE.Mesh(subGeo, subFloorMat);
-                  subMesh.position.set((xMin + xMax) / 2, ySub, (zMin + zMax) / 2);
-                  subMesh.renderOrder = 2;
-                  group.add(subMesh);
-                }
-              }
-            }
-
-            // 2. Central rectangular glass-framed vertical lift core
-            if ((decks.length >= 2 || dualSubFloors) && !isAtrium) {
-              const dLo = Math.min(...decks) as Deck;
-              const dHi = Math.max(...decks) as Deck;
-              const coreSize =
-                selLoc.type === 'medical' || selLoc.type === 'emergency'
-                  ? 0.44
-                  : selLoc.type === 'building'
-                    ? 0.36
-                    : 0.3;
-              addCutBoxPrism(
-                toCutIntPos(midIdx, midLane, dLo, 0.06),
-                toCutIntPos(midIdx, midLane, dHi, 0.92),
-                coreSize,
-                coreMat,
-                coreEdgeMat
-              );
-            }
-
-            // 2b. Type-specific plausible interior layout in Cutaway mode (2 sub-floors where applicable)
-            const cutPartPts: THREE.Vector3[] = [];
-            const addCutWall = (
-              wA: number,
-              lA: number,
-              wB: number,
-              lB: number,
-              d: Deck,
-              hBot = 0.08,
-              hTop = 0.86
-            ) => {
-              const p0 = toCutIntPos(wA, lA, d, hBot);
-              const p1 = toCutIntPos(wB, lB, d, hBot);
-              const p2 = toCutIntPos(wB, lB, d, hTop);
-              const p3 = toCutIntPos(wA, lA, d, hTop);
-              cutPartPts.push(p0, p1, p1, p2, p2, p3, p3, p0);
-            };
-            const addCutFloorLine = (wA: number, lA: number, wB: number, lB: number, d: Deck) => {
-              cutPartPts.push(toCutIntPos(wA, lA, d, 0.12), toCutIntPos(wB, lB, d, 0.12));
-            };
-            const wFirst = visIndices[0];
-            const wLast = visIndices[visIndices.length - 1];
-
-            for (const d of decks) {
-              const subLevels: Array<[number, number, number]> = dualSubFloors
-                ? [
-                    [0.06, 0.45, 0.07],
-                    [0.54, 0.92, 0.54],
-                  ]
-                : [[0.08, 0.88, 0.07]];
-
-              if (selLoc.type === 'commercial') {
-                for (const [hB, hT, hC] of subLevels) {
-                  if (visIndices.length > 1) {
-                    addCutFlatPath(
-                      toCutIntPos(wFirst - 0.35, midLane, d, hC),
-                      toCutIntPos(wLast + 0.35, midLane, d, hC),
-                      hB < 0.5 ? 0.28 : 0.2,
-                      corridorMat
-                    );
-                  }
-                  for (const wi of visIndices) {
-                    if (hB < 0.5) {
-                      addCutFlatPath(
-                        toCutIntPos(wi, lStart - 0.35, d, hC),
-                        toCutIntPos(wi, lEnd + 0.35, d, hC),
-                        0.2,
-                        corridorMat
-                      );
-                    }
-                    for (const sub of [-0.32, 0.32]) {
-                      addCutWall(wi + sub, lStart - 0.4, wi + sub, midLane - 0.14, d, hB, hT);
-                      addCutWall(wi + sub, midLane + 0.14, wi + sub, lEnd + 0.4, d, hB, hT);
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'building') {
-                for (const [hB, hT, hC] of subLevels) {
-                  if (visIndices.length > 1) {
-                    addCutFlatPath(
-                      toCutIntPos(wFirst - 0.3, midLane, d, hC),
-                      toCutIntPos(wLast + 0.3, midLane, d, hC),
-                      0.18,
-                      corridorMat
-                    );
-                  }
-                  for (const wi of visIndices) {
-                    for (const sub of [-0.42, 0, 0.42]) {
-                      addCutWall(wi + sub, lStart - 0.42, wi + sub, midLane - 0.12, d, hB, hT);
-                      addCutWall(wi + sub, midLane + 0.12, wi + sub, lEnd + 0.42, d, hB, hT);
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'residential' || selLoc.type === 'hospitality') {
-                const suiteStep = selLoc.type === 'hospitality' ? [-0.35, 0, 0.35] : [-0.25, 0.25];
-                for (const [hB, hT, hC] of subLevels) {
-                  if (visIndices.length > 1) {
-                    addCutFlatPath(
-                      toCutIntPos(wFirst - 0.3, midLane, d, hC),
-                      toCutIntPos(wLast + 0.3, midLane, d, hC),
-                      0.2,
-                      corridorMat
-                    );
-                  }
-                  for (const wi of visIndices) {
-                    for (const sub of suiteStep) {
-                      addCutWall(wi + sub, lStart - 0.42, wi + sub, midLane - 0.14, d, hB, hT);
-                      addCutWall(wi + sub, midLane + 0.14, wi + sub, lEnd + 0.42, d, hB, hT);
-                    }
-                  }
-                }
-              } else if (selLoc.type === 'medical' || selLoc.type === 'education') {
-                for (const [hB, hT, hC] of subLevels) {
-                  if (visIndices.length > 1) {
-                    addCutFlatPath(
-                      toCutIntPos(wFirst - 0.35, midLane, d, hC),
-                      toCutIntPos(wLast + 0.35, midLane, d, hC),
-                      selLoc.type === 'medical' ? 0.32 : 0.24,
-                      corridorMat
-                    );
-                  }
-                  for (const wi of visIndices) {
-                    addCutWall(wi - 0.4, lStart - 0.4, wi - 0.4, midLane - 0.16, d, hB, hT);
-                    addCutWall(wi - 0.4, midLane + 0.16, wi - 0.4, lEnd + 0.4, d, hB, hT);
-                  }
-                }
-              } else if (selLoc.type === 'athletics') {
-                addCutFloorLine(wFirst - 0.38, lStart - 0.32, wLast + 0.38, lStart - 0.32, d);
-                addCutFloorLine(wFirst - 0.38, lEnd + 0.32, wLast + 0.38, lEnd + 0.32, d);
-                addCutFloorLine(midIdx, lStart - 0.32, midIdx, lEnd + 0.32, d);
-              } else if (selLoc.type === 'industrial' || selLoc.type === 'utility') {
-                const plantMat = new THREE.MeshStandardMaterial({
-                  color: isDark ? 0x64748b : 0x475569,
-                  transparent: true,
-                  opacity: 0.72,
-                  roughness: 0.5,
-                });
-                for (const wi of visIndices) {
-                  for (const ln of lanes) {
-                    addCutBoxPrism(
-                      toCutIntPos(wi, laneIndex(ln), d, 0.12),
-                      toCutIntPos(wi, laneIndex(ln), d, 0.85),
-                      0.44,
-                      plantMat
-                    );
-                  }
-                }
-              }
-            }
-
-            if (cutPartPts.length > 0) {
-              const partGeo = new THREE.BufferGeometry().setFromPoints(cutPartPts);
-              const partLines = new THREE.LineSegments(
-                partGeo,
-                new THREE.LineBasicMaterial({
-                  color: isDark ? 0xe2e8f0 : 0x1e293b,
-                  transparent: true,
-                  opacity: isDark ? 0.5 : 0.42,
-                })
-              );
-              partLines.renderOrder = 2;
-              group.add(partLines);
-            }
-
-            // 3. Flat floor-level internal hallways linking the central core seamlessly into each exterior connector
-            const selConns = connections.filter(
-              (c) => c.fromId === selLoc.id || c.toId === selLoc.id
-            );
-            const seenEntries = new Set<string>();
-            for (const c of selConns) {
-              if (!decks.includes(c.deck)) continue;
-              const isFrom = c.fromId === selLoc.id;
-              const entryPt = isFrom ? c.path[0] : c.path[c.path.length - 1];
-              const nextPt = isFrom ? c.path[1] : c.path[c.path.length - 2];
-              if (!entryPt) continue;
-              const eIdx = windowSectors.indexOf(entryPt.sector);
-              if (eIdx < 0) continue;
-              const key = `${c.deck}:${eIdx}:${entryPt.laneIdx}:${nextPt?.sector ?? ''}:${nextPt?.laneIdx ?? ''}`;
-              if (seenEntries.has(key)) continue;
-              seenEntries.add(key);
-
-              const hubPos = toCutIntPos(midIdx, midLane, c.deck, 0.06);
-              const cornerPos = toCutIntPos(midIdx, entryPt.laneIdx, c.deck, 0.06);
-              const entPos = toCutIntPos(eIdx, entryPt.laneIdx, c.deck, 0.06);
-              addCutFlatPath(hubPos, cornerPos, 0.24, corridorMat);
-              addCutFlatPath(cornerPos, entPos, 0.24, corridorMat);
-
-              if (nextPt && c.kind === 'direct') {
-                const nIdx = windowSectors.indexOf(nextPt.sector);
-                if (nIdx >= 0) {
-                  const extPos = toCutIntPos(nIdx, nextPt.laneIdx, c.deck, 0.06);
-                  const wallMid = entPos.clone().add(extPos).multiplyScalar(0.5);
-                  addCutFlatPath(entPos, wallMid, 0.24, corridorMat);
-                }
-              }
-            }
-          }
-        }
-      }
+      // Selected building interior architecture (Cutaway) rendered dynamically in selectionGroupRef
 
       // Glowing 3D POI marker nodes positioned directly inside their cutaway cell
       const cutMarkers = locations.filter(
@@ -3478,16 +2795,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const yCenter = (deck - 1) * (deckH + explodeY) + deckH / 2;
 
         const style = LOCATION_TYPE_STYLES[m.type];
-        const isSel = m.id === selectedLocationId;
         addGlowingNode(
           group,
           clickableMeshesRef.current,
           glowTex,
           new THREE.Vector3(xCenter, yCenter, zCenter),
-          isSel ? 0.42 : 0.32,
+          0.32,
           style.color3d,
-          isSel ? highlightColor : style.color3d,
-          isSel,
+          style.color3d,
+          false,
           { locationId: m.id, sector: m.sectorStart, isMarker: true }
         );
         const shortLabel = getShortLabel(m, 13);
@@ -3544,29 +2860,192 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       }
     }
 
+    // Emit the 3 batched building wireframe draw calls (replacing ~500 individual LineSegments!)
+    if (batchedActiveEdgePos.length > 0) {
+      const batchGeo = new THREE.BufferGeometry();
+      batchGeo.setAttribute('position', new THREE.Float32BufferAttribute(batchedActiveEdgePos, 3));
+      const backBatch = new THREE.LineSegments(batchGeo, edgeBackDefault);
+      backBatch.renderOrder = 4;
+      group.add(backBatch);
+      const frontBatch = new THREE.LineSegments(batchGeo, edgeFrontDefault);
+      frontBatch.renderOrder = 5;
+      group.add(frontBatch);
+    }
+    if (batchedGhostEdgePos.length > 0) {
+      const ghostGeo = new THREE.BufferGeometry();
+      ghostGeo.setAttribute('position', new THREE.Float32BufferAttribute(batchedGhostEdgePos, 3));
+      const ghostBatch = new THREE.LineSegments(ghostGeo, edgeGhostMat);
+      ghostBatch.renderOrder = 4;
+      group.add(ghostBatch);
+    }
+
+    // Dedicated lightweight child group for selected building's amber edges, interior & highlighted connections
+    const selGroup = new THREE.Group();
+    group.add(selGroup);
+    selectionGroupRef.current = selGroup;
+
+    sceneVisualsRef.current = {
+      mode,
+      isDark,
+      highlightColor,
+      edgeFrontDefault,
+      edgeBackDefault,
+      edgeFrontSelected,
+      edgeBackSelected,
+      tunnelCasingMat,
+      pinCageMat,
+      cutawayHlWireMat,
+      getBlockMat,
+      buildingEntries,
+      dockEntries,
+      ringParams,
+      cutawayParams,
+    };
+
     labelAnchorsRef.current = nextAnchors;
     rimMarkersRef.current = nextRimMarkers;
     setOverlayItems(nextAnchors);
     setRimMarkers(nextRimMarkers);
+    setBaseBuildVer((v) => v + 1);
     needsRenderRef.current = true;
     overlayDirtyRef.current = true;
   }, [
     locations,
     activeDeck,
     cutawaySectorKey,
-    selectedLocationId,
     mode,
-    explodeDecks,
-    explodeLanes,
-    explodeSectors,
+    deferredExplodeDecks,
+    deferredExplodeLanes,
+    deferredExplodeSectors,
     showArteries,
     editArteries,
     showConnections,
     connections,
     trafficSim.version,
-    typeFilter,
     theme,
   ]);
+
+  // Fast (<1 ms) in-place update on building selection or typeFilter — ZERO full-station 3D rebuild!
+  useEffect(() => {
+    const visuals = sceneVisualsRef.current;
+    const selGroup = selectionGroupRef.current;
+    if (!visuals || !selGroup) return;
+
+    // 1. Dispose & clear ONLY the lightweight selection overlay group
+    const disposedSelMats = new Set<THREE.Material>();
+    const disposedSelGeos = new Set<THREE.BufferGeometry>();
+    while (selGroup.children.length > 0) {
+      const child = selGroup.children[0];
+      selGroup.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
+          if (!disposedSelGeos.has(obj.geometry)) {
+            disposedSelGeos.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (
+              m !== visuals.edgeFrontSelected &&
+              m !== visuals.edgeBackSelected &&
+              !disposedSelMats.has(m)
+            ) {
+              disposedSelMats.add(m);
+              m.dispose();
+            }
+          }
+        }
+      });
+    }
+
+    const hasSel = selectedLocationId != null;
+
+    // 2. Flip global wireframe & cage opacities in-place
+    visuals.edgeFrontDefault.opacity =
+      hasSel || typeFilter ? (visuals.isDark ? 0.22 : 0.24) : visuals.isDark ? 0.62 : 0.72;
+    visuals.edgeBackDefault.opacity =
+      hasSel || typeFilter ? 0.05 : visuals.isDark ? 0.14 : 0.15;
+    visuals.tunnelCasingMat.opacity = hasSel ? 0.35 : 0.85;
+    if (visuals.pinCageMat) visuals.pinCageMat.opacity = hasSel ? 0.26 : 0.65;
+    if (visuals.cutawayHlWireMat) visuals.cutawayHlWireMat.opacity = hasSel ? 0.26 : 0.85;
+
+    // 3. Swap building materials & depth-prepass visibility in-place
+    for (const [id, rec] of visuals.buildingEntries.entries()) {
+      const isSel = id === selectedLocationId;
+      const matchesFilter = !typeFilter || rec.isArtery || rec.type === typeFilter || isSel;
+      const isOnActiveDeck = rec.coversActiveDeck && matchesFilter;
+      const nextMat = visuals.getBlockMat(
+        rec.color3d,
+        isSel,
+        isOnActiveDeck,
+        rec.isAtrium,
+        rec.isArtery,
+        rec.cutaway,
+        hasSel
+      );
+      for (const m of rec.meshes) m.material = nextMat;
+      for (const dm of rec.depthMeshes) dm.visible = isOnActiveDeck;
+
+      // Crisp amber depth-cued edges for the 1 selected building (or matching filter highlight)
+      if (isSel && isOnActiveDeck) {
+        for (const { geo, pos, edgeAngle } of rec.geometries) {
+          const eGeo = new THREE.EdgesGeometry(geo, edgeAngle);
+          const backE = new THREE.LineSegments(eGeo, visuals.edgeBackSelected);
+          backE.position.copy(pos);
+          backE.renderOrder = 4;
+          selGroup.add(backE);
+          const frontE = new THREE.LineSegments(eGeo, visuals.edgeFrontSelected);
+          frontE.position.copy(pos);
+          frontE.renderOrder = 5;
+          selGroup.add(frontE);
+        }
+      }
+    }
+
+    // 4. Update Transfer Ring docks in-place
+    for (const d of visuals.dockEntries) {
+      const isSel = d.id === selectedLocationId;
+      const mat = d.mesh.material as THREE.MeshStandardMaterial;
+      mat.emissive.setHex(isSel ? visuals.highlightColor : 0x000000);
+      mat.emissiveIntensity = isSel ? 0.35 : 0;
+    }
+
+    // 5. Render ONLY the 1 selected building's architectural interior cutaway into selGroup
+    if (selectedLocationId) {
+      if (visuals.mode === 'ring') {
+        buildRingSelectedInterior({
+          group: selGroup,
+          locations,
+          connections,
+          selectedLocationId,
+          isDark: visuals.isDark,
+          highlightColor: visuals.highlightColor,
+          RING_R_OUTER,
+          DECK_THICK,
+          RING_WIDTH,
+          LANE_W,
+          sectorRad: visuals.ringParams.sectorRad,
+          explodeStep: visuals.ringParams.explodeStep,
+          laneExplodeStep: visuals.ringParams.laneExplodeStep,
+          sectorExplodeR: visuals.ringParams.sectorExplodeR,
+          createRingBlockGeometry,
+        });
+      } else {
+        buildCutawaySelectedInterior({
+          group: selGroup,
+          locations,
+          connections,
+          selectedLocationId,
+          isDark: visuals.isDark,
+          highlightColor: visuals.highlightColor,
+          ...visuals.cutawayParams,
+        });
+      }
+    }
+
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
+  }, [selectedLocationId, typeFilter, baseBuildVer, locations, connections]);
 
   return (
     <div className="ortho3d-container">

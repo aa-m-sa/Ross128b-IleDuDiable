@@ -35,10 +35,31 @@ const CX = VIEW_W / 2;
 const CY = VIEW_H / 2;
 const INNER_RING_R = 114;
 const DECK_BAND = 13;
+const OUTER_HULL_R = INNER_RING_R + 4 * DECK_BAND;
 const TRANSFER_R = 45;
 const HUB_R = 19;
 const PILL_H = 15;
 const MIN_GAP_Y = 18;
+const SECTOR_ANGLE = (2 * Math.PI) / SECTORS_COUNT;
+
+// Precompute all 192 (sector, deck) cell arcs + 48 full-sector wedge arcs once at module load (0 d3Arc calls per hover!)
+const SECTOR_DECK_ARCS: Record<string, string> = {};
+const SECTOR_WEDGE_ARCS: Record<number, string> = {};
+{
+  const arcGen = d3Arc<unknown>();
+  for (const sec of SECTORS) {
+    const a0 = (sec - 1) * SECTOR_ANGLE;
+    const a1 = sec * SECTOR_ANGLE;
+    SECTOR_WEDGE_ARCS[sec] =
+      arcGen.innerRadius(INNER_RING_R).outerRadius(OUTER_HULL_R).startAngle(a0).endAngle(a1)({}) ?? '';
+    for (const deck of DECKS) {
+      const idx = 4 - deck;
+      const r0 = INNER_RING_R + idx * DECK_BAND;
+      SECTOR_DECK_ARCS[`${sec}:${deck}`] =
+        arcGen.innerRadius(r0).outerRadius(r0 + DECK_BAND).startAngle(a0).endAngle(a1)({}) ?? '';
+    }
+  }
+}
 
 interface AxialBalloon {
   id: string;
@@ -114,8 +135,8 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
   const [balloonScope, setBalloonScope] = useState<'nearby' | 'all' | 'selected'>('nearby');
   const simLayerRef = useRef<SVGGElement | null>(null);
-  const sectorAngle = (2 * Math.PI) / SECTORS_COUNT;
-  const outerHullR = INNER_RING_R + 4 * DECK_BAND;
+  const sectorAngle = SECTOR_ANGLE;
+  const outerHullR = OUTER_HULL_R;
 
   // Imperative 60fps polar SVG overlay synced with the shared station traffic simulation
   useEffect(() => {
@@ -316,16 +337,46 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
     ];
   }, [locations, labelMode, sectorAngle, outerHullR, balloonScope, pinnedSector, selectedLocationId, typeFilter]);
 
-  const makeSectorArc = (sector: number, rIn: number, rOut: number): string => {
-    const a0 = (sector - 1) * sectorAngle;
-    const a1 = sector * sectorAngle;
-    const gen = d3Arc<unknown>()
-      .innerRadius(rIn)
-      .outerRadius(rOut)
-      .startAngle(a0)
-      .endAngle(a1);
-    return gen({}) ?? '';
-  };
+  // Memoize the 192 static sector×deck cell paths independently of activeSector hover
+  const sectorCellsLayer = useMemo(
+    () =>
+      SECTORS.map((sec) => (
+        <g
+          key={sec}
+          onMouseEnter={() => onHoverSector(sec)}
+          onClick={() => onPinSector(sec)}
+        >
+          {DECKS.map((deck) => {
+            const occ = cellOccupancy.get(`${sec}:${deck}`);
+            const isSel =
+              occ != null && (occ.id === selectedLocationId || occ.id === hoveredLocId);
+            const isDimmedByFilter = Boolean(typeFilter && occ && occ.type !== typeFilter && !isSel);
+            const fill = occ ? LOCATION_TYPE_STYLES[occ.type].fill : 'transparent';
+            const stroke = isSel ? '#f59e0b' : 'var(--grid-line)';
+
+            return (
+              <path
+                key={`${sec}-${deck}`}
+                d={SECTOR_DECK_ARCS[`${sec}:${deck}`]}
+                fill={fill}
+                fillOpacity={isDimmedByFilter ? 0.14 : 1}
+                stroke={stroke}
+                strokeWidth={isSel ? 2.0 : 0.6}
+                className="svg-axial-cell"
+                onClick={(e) => {
+                  if (occ) {
+                    e.stopPropagation();
+                    onSelectLocation(occ.id);
+                    onPinSector(sec);
+                  }
+                }}
+              />
+            );
+          })}
+        </g>
+      )),
+    [cellOccupancy, selectedLocationId, hoveredLocId, typeFilter, onHoverSector, onPinSector, onSelectLocation]
+  );
 
   return (
     <div className="axial-wrapper" onMouseLeave={() => onHoverSector(null)}>
@@ -399,77 +450,33 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
             );
           })}
 
-          {/* 48 Sectors x 4 Decks */}
+          {/* 48 Sectors x 4 Decks (memoized independently of activeSector hover) */}
+          {sectorCellsLayer}
+
+          {/* Lightweight single-sector hover/active wedge + sector numbers */}
+          <path
+            d={SECTOR_WEDGE_ARCS[activeSector]}
+            fill="var(--accent-soft)"
+            fillOpacity={0.35}
+            className="svg-axial-active-wedge"
+            pointerEvents="none"
+          />
           {SECTORS.map((sec) => {
+            if (sec !== 1 && sec !== 48 && sec % 3 !== 0) return null;
             const isActive = sec === activeSector;
+            const midA = (sec - 0.5) * sectorAngle;
+            const lr = outerHullR + 10;
             return (
-              <g
-                key={sec}
-                onMouseEnter={() => onHoverSector(sec)}
-                onClick={() => onPinSector(sec)}
+              <text
+                key={`lbl-${sec}`}
+                x={Math.sin(midA) * lr}
+                y={-Math.cos(midA) * lr + 3}
+                textAnchor="middle"
+                className={`svg-axial-num ${isActive ? 'is-active' : ''}`}
+                pointerEvents="none"
               >
-                {DECKS.map((deck) => {
-                  const [r0, r1] = deckRadiusRange(deck);
-                  const occ = cellOccupancy.get(`${sec}:${deck}`);
-                  const isSel =
-                    occ != null && (occ.id === selectedLocationId || occ.id === hoveredLocId);
-                  const isDimmedByFilter = Boolean(typeFilter && occ && occ.type !== typeFilter && !isSel);
-                  const fill = occ
-                    ? LOCATION_TYPE_STYLES[occ.type].fill
-                    : isActive
-                      ? 'var(--accent-soft)'
-                      : 'transparent';
-                  const stroke = isSel
-                    ? '#f59e0b'
-                    : 'var(--grid-line)';
-
-                  return (
-                    <path
-                      key={`${sec}-${deck}`}
-                      d={makeSectorArc(sec, r0, r1)}
-                      fill={fill}
-                      fillOpacity={isDimmedByFilter ? 0.14 : 1}
-                      stroke={stroke}
-                      strokeWidth={isSel ? 2.0 : 0.6}
-                      className="svg-axial-cell"
-                      onClick={(e) => {
-                        if (occ) {
-                          e.stopPropagation();
-                          onSelectLocation(occ.id);
-                          onPinSector(sec);
-                        }
-                      }}
-                    />
-                  );
-                })}
-
-                {/* Active sector wedge highlight */}
-                {isActive && (
-                  <path
-                    d={makeSectorArc(sec, INNER_RING_R, outerHullR)}
-                    fill="none"
-                    className="svg-axial-active-wedge"
-                    pointerEvents="none"
-                  />
-                )}
-
-                {/* Sector labels every 3 sectors (and always 1, 48) */}
-                {(sec === 1 || sec === 48 || sec % 3 === 0) && (() => {
-                  const midA = (sec - 0.5) * sectorAngle;
-                  const lr = outerHullR + 10;
-                  return (
-                    <text
-                      x={Math.sin(midA) * lr}
-                      y={-Math.cos(midA) * lr + 3}
-                      textAnchor="middle"
-                      className={`svg-axial-num ${isActive ? 'is-active' : ''}`}
-                      pointerEvents="none"
-                    >
-                      {String(sec).padStart(2, '0')}
-                    </text>
-                  );
-                })()}
-              </g>
+                {String(sec).padStart(2, '0')}
+              </text>
             );
           })}
 

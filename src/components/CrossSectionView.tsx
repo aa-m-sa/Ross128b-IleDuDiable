@@ -106,6 +106,9 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
 }) => {
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
   const simLayerRef = useRef<SVGGElement | null>(null);
+  const sectorRef = useRef<number>(sector);
+  sectorRef.current = sector;
+  const renderSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
   const useBalloons = labelMode === 'balloons';
 
   const gridW = LANES.length * CELL_W;
@@ -163,17 +166,6 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
       return r;
     });
 
-    const spoke = SPOKES.find(
-      (sp) => sp.progradeSector === sector || sp.retrogradeSector === sector
-    );
-
-    const sectorDist = (sFloat: number) => {
-      let d = sFloat - sector;
-      if (d > SECTORS_COUNT / 2) d -= SECTORS_COUNT;
-      if (d < -SECTORS_COUNT / 2) d += SECTORS_COUNT;
-      return Math.abs(d);
-    };
-
     const pedVis = new Uint8Array(pedEls.length);
     const pedInt = new Uint8Array(pedEls.length);
     for (let i = 0; i < pedEls.length; i++) {
@@ -183,7 +175,18 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
     const tramVis = new Uint8Array(tramEls.length).fill(2);
     const elevVis = new Uint8Array(elevEls.length).fill(2);
 
-    return trafficSim.subscribe((sim) => {
+    const renderTick = (sim: typeof simInit) => {
+      const curSec = sectorRef.current;
+      const spoke = SPOKES.find(
+        (sp) => sp.progradeSector === curSec || sp.retrogradeSector === curSec
+      );
+      const sectorDist = (sFloat: number) => {
+        let d = sFloat - curSec;
+        if (d > SECTORS_COUNT / 2) d -= SECTORS_COUNT;
+        if (d < -SECTORS_COUNT / 2) d += SECTORS_COUNT;
+        return Math.abs(d);
+      };
+
       for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
@@ -251,8 +254,16 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
         el.setAttribute('x', (ex - 4).toFixed(1));
         el.setAttribute('y', (ey - 5).toFixed(1));
       }
-    });
-  }, [trafficSim, trafficSim.version, sector]);
+    };
+
+    renderSimTickRef.current = renderTick;
+    return trafficSim.subscribe(renderTick);
+  }, [trafficSim, trafficSim.version]);
+
+  // Immediately update existing sim nodes when hovered/pinned sector changes (zero DOM recreation!)
+  useEffect(() => {
+    renderSimTickRef.current?.(trafficSim.simRef.current);
+  }, [sector, trafficSim]);
 
   const { sectorLocs, sectorMarkers } = useMemo(() => {
     const matching = locations.filter((l) => locationCoversSector(l, sector));
