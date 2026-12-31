@@ -282,6 +282,22 @@ textarea {
   font-size: 11.5px;
 }
 
+.index-type-filter {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.index-type-filter select {
+  width: 100%;
+  padding: 3px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--ink);
+}
+
 .index-list {
   flex: 1;
   overflow-y: auto;
@@ -468,7 +484,8 @@ textarea {
   background: var(--bg-canvas);
   user-select: none;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
 }
 
 .unrolled-svg {
@@ -1375,11 +1392,12 @@ textarea {
 
 /* Unrolled 2D Balloon Scope Bar */
 .unrolled-balloon-bar {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  padding: 4px 10px 0;
+  padding: 2px 4px 4px;
   font-size: 11px;
 }
 

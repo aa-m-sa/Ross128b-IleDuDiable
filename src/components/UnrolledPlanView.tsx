@@ -1075,7 +1075,16 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
               {/* Auto-planned Walking Connections (direct doorways batched into 4 SVG <path>s instead of ~1,800 nodes) */}
               {showConnections && (() => {
-                const deckConns = connections.filter((c) => activeDeck === 'all' || c.deck === activeDeck);
+                const deckConns = connections.filter((c) => {
+                  if (activeDeck === 'all') return true;
+                  if (c.kind === 'vertical_lift' && c.deckTo != null) {
+                    return (
+                      activeDeck >= Math.min(c.deck, c.deckTo) &&
+                      activeDeck <= Math.max(c.deck, c.deckTo)
+                    );
+                  }
+                  return c.deck === activeDeck;
+                });
                 const directNormalSegs: string[] = [];
                 const directActiveSegs: string[] = [];
                 const nonDirect: WalkingConnection[] = [];

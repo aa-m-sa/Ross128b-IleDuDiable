@@ -12,14 +12,14 @@ interface LocationsTableProps {
   locations: StationLocation[];
   selectedLocationId: string | null;
   onSelectLocation: (id: string) => void;
-  onJumpToSector: (sector: number) => void;
+  onJumpToLocation: (loc: StationLocation) => void;
 }
 
 export const LocationsTable: React.FC<LocationsTableProps> = ({
   locations,
   selectedLocationId,
   onSelectLocation,
-  onJumpToSector,
+  onJumpToLocation,
 }) => {
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<LocationType | 'all'>('all');
@@ -86,7 +86,7 @@ export const LocationsTable: React.FC<LocationsTableProps> = ({
                   className={isSel ? 'is-selected' : ''}
                   onClick={() => {
                     onSelectLocation(loc.id);
-                    if (loc.sectorStart != null) onJumpToSector(loc.sectorStart);
+                    onJumpToLocation(loc);
                   }}
                 >
                   <td>

@@ -501,6 +501,34 @@ export function planWalkingConnections(
     propagateReachable();
   }
 
+  // 5. Scenic lifts / escalator banks inside every multi-deck atrium / open space
+  if (rules.allowVerticalLifts) {
+    for (const atr of atriums) {
+      const decks = expandDecks(atr.deckStart, atr.deckEnd);
+      if (decks.length < 2) continue;
+      const secs = expandSectors(atr.sectorStart, atr.sectorEnd);
+      const lanes = expandLanes(atr.laneStart, atr.laneEnd);
+      if (secs.length === 0 || lanes.length === 0) continue;
+
+      const dLo = Math.min(...decks) as Deck;
+      const dHi = Math.max(...decks) as Deck;
+      const midSec = secs[Math.floor(secs.length / 2)];
+      const midLane = laneIndex(lanes[Math.floor(lanes.length / 2)]);
+      if (midLane < 0) continue;
+
+      connections.push({
+        id: `atrium-lift-${atr.id}`,
+        kind: 'vertical_lift',
+        deck: dLo,
+        deckTo: dHi,
+        path: [{ sector: midSec, laneIdx: midLane }],
+        fromId: atr.id,
+        toId: atr.id,
+        label: `${atr.name} scenic lift / escalators (D${dLo}–D${dHi})`,
+      });
+    }
+  }
+
   return connections;
 }
 

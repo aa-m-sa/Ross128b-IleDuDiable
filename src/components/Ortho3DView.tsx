@@ -810,32 +810,102 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     };
   }, []);
 
-  // Camera presets (level camera focused on the habited ring floor by default in ring mode)
+  // Camera presets (runs on initial mount and when the user clicks Iso / Top / Side — NOT on mode switch)
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrls = controlsRef.current;
     if (!cam || !ctrls) return;
 
-    const targetY = mode === 'ring' ? camTargetY : 2.0;
-    const dist = mode === 'ring' ? 52 : 36;
+    const curMode = modeRef.current;
+    const targetY = curMode === 'ring' ? camTargetY : 2.0;
+    const dist = curMode === 'ring' ? 52 : 36;
     cam.up.set(0, 1, 0);
     if (presetTick.preset === 'iso') {
       cam.position.set(dist * 0.72, targetY + dist * 0.34, dist * 0.72);
     } else if (presetTick.preset === 'top') {
       // In ring mode, look straight at the wheel face (+Z); in cutaway, look down (+Y)
-      if (mode === 'ring') cam.position.set(0.01, targetY, dist);
+      if (curMode === 'ring') cam.position.set(0.01, targetY, dist);
       else cam.position.set(0.01, dist, 0.01);
     } else {
       // Edge-on side profile (shows the 74 m hull width like R128-ST-001)
       cam.position.set(dist, targetY, 0.01);
     }
-    cam.zoom = mode === 'ring' ? (Math.abs(camTargetY) < 6 ? 1.05 : 1.75) : 1.45;
+    cam.zoom = curMode === 'ring' ? (Math.abs(camTargetY) < 6 ? 1.05 : 1.75) : 1.45;
     cam.updateProjectionMatrix();
     ctrls.target.set(0, targetY, 0);
     ctrls.update();
     needsRenderRef.current = true;
     overlayDirtyRef.current = true;
-  }, [presetTick, mode]);
+  }, [presetTick]);
+
+  // Preserve camera angle, roll, and orientation seamlessly when switching Full Ring <-> Cutaway
+  const prevModeRef = useRef<Mode3D>(mode);
+  useEffect(() => {
+    if (prevModeRef.current === mode) return;
+    prevModeRef.current = mode;
+
+    const cam = cameraRef.current;
+    const ctrls = controlsRef.current;
+    if (!cam || !ctrls) return;
+
+    const sectorRad = (2 * Math.PI) / SECTORS_COUNT;
+    const pinSec = pinnedSectorRef.current;
+    const spSec = spinSectorRef.current;
+
+    // Orthonormal local frame at pinnedSector in Full Ring world space:
+    // T = +sector (prograde -> Cutaway +X), U = D1->D4 (up -> Cutaway +Y), B = Stellar->Boom (-> Cutaway +Z)
+    const a = Math.PI / 2 - (pinSec - 0.5) * sectorRad;
+    const wheelQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(Math.PI + Math.PI / 2, (spSec - 0.5) * sectorRad, 0, 'XYZ')
+    );
+    const T_world = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).applyQuaternion(wheelQuat).normalize();
+    const U_world = new THREE.Vector3(-Math.cos(a), 0, Math.sin(a)).applyQuaternion(wheelQuat).normalize();
+    const B_world = new THREE.Vector3(0, -1, 0).applyQuaternion(wheelQuat).normalize();
+
+    const curDir = cam.position.clone().sub(ctrls.target);
+    if (curDir.lengthSq() < 1e-6) curDir.set(0.72, 0.34, 0.72);
+    curDir.normalize();
+    const curUp = cam.up.clone().normalize();
+
+    if (mode === 'cutaway') {
+      const dirCut = new THREE.Vector3(
+        curDir.dot(T_world),
+        curDir.dot(U_world),
+        curDir.dot(B_world)
+      ).normalize();
+      const upCut = new THREE.Vector3(
+        curUp.dot(T_world),
+        curUp.dot(U_world),
+        curUp.dot(B_world)
+      ).normalize();
+      const targetCut = new THREE.Vector3(0, 2.0, 0);
+      cam.position.copy(targetCut).addScaledVector(dirCut, 36);
+      cam.up.copy(upCut);
+      cam.zoom = Math.max(0.85, Math.min(2.6, cam.zoom * 0.85));
+      ctrls.target.copy(targetCut);
+    } else {
+      const dirRing = new THREE.Vector3()
+        .addScaledVector(T_world, curDir.x)
+        .addScaledVector(U_world, curDir.y)
+        .addScaledVector(B_world, curDir.z)
+        .normalize();
+      const upRing = new THREE.Vector3()
+        .addScaledVector(T_world, curUp.x)
+        .addScaledVector(U_world, curUp.y)
+        .addScaledVector(B_world, curUp.z)
+        .normalize();
+      const targetRing = new THREE.Vector3(0, camTargetY, 0);
+      cam.position.copy(targetRing).addScaledVector(dirRing, 52);
+      cam.up.copy(upRing);
+      cam.zoom = Math.max(0.85, Math.min(2.8, cam.zoom / 0.85));
+      ctrls.target.copy(targetRing);
+    }
+
+    cam.updateProjectionMatrix();
+    ctrls.update();
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
+  }, [mode, camTargetY]);
 
   // Smoothly shift camera target vertically when adjusting Elevation (without resetting zoom/angle)
   const prevTargetYRef = useRef<number>(camTargetY);
@@ -1696,8 +1766,17 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const upAxis = new THREE.Vector3(0, 1, 0);
 
         for (const conn of connections) {
-          if (activeDeck !== 'all' && conn.deck !== activeDeck && conn.deckTo !== activeDeck) {
-            continue;
+          if (activeDeck !== 'all') {
+            if (conn.kind === 'vertical_lift' && conn.deckTo != null) {
+              if (
+                activeDeck < Math.min(conn.deck, conn.deckTo) ||
+                activeDeck > Math.max(conn.deck, conn.deckTo)
+              ) {
+                continue;
+              }
+            } else if (conn.deck !== activeDeck && conn.deckTo !== activeDeck) {
+              continue;
+            }
           }
           const isRelated =
             selectedLocationId != null &&
@@ -2559,26 +2638,36 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         }
       );
 
-      // Base deck floor plates
+      // Base deck floor plates: ONLY outermost Deck 1 outer hull writes to depth (opaque ground);
+      // inner decks (D2-D4) are non-occluding glass reference planes so selected buildings' walls & interiors stay visible
       for (const deck of DECKS) {
         const y = (deck - 1) * (deckH + explodeY);
-        const plateGeo = new THREE.BoxGeometry(totalX, 0.08, totalZ);
+        const isOuterHull = deck === 1;
+        const plateGeo = new THREE.BoxGeometry(totalX, isOuterHull ? 0.1 : 0.04, totalZ);
         const plate = new THREE.Mesh(
           plateGeo,
           new THREE.MeshStandardMaterial({
             color: hullColor,
             transparent: true,
-            opacity: deck === 1 ? 0.85 : 0.25,
+            opacity: isOuterHull ? 0.88 : explodeDecks > 0.02 ? 0.14 : 0.06,
+            depthWrite: isOuterHull,
           })
         );
-        plate.position.set(0, y - 0.04, 0);
+        plate.position.set(0, y - (isOuterHull ? 0.05 : 0.02), 0);
+        plate.renderOrder = 0;
         group.add(plate);
 
         const gridWire = new THREE.LineSegments(
           new THREE.EdgesGeometry(plateGeo),
-          new THREE.LineBasicMaterial({ color: frameColor, transparent: true, opacity: 0.45 })
+          new THREE.LineBasicMaterial({
+            color: frameColor,
+            transparent: true,
+            opacity: isOuterHull ? 0.5 : 0.22,
+            depthWrite: false,
+          })
         );
         gridWire.position.copy(plate.position);
+        gridWire.renderOrder = 0;
         group.add(gridWire);
       }
 
@@ -2808,8 +2897,17 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         };
 
         for (const conn of connections) {
-          if (activeDeck !== 'all' && conn.deck !== activeDeck && conn.deckTo !== activeDeck) {
-            continue;
+          if (activeDeck !== 'all') {
+            if (conn.kind === 'vertical_lift' && conn.deckTo != null) {
+              if (
+                activeDeck < Math.min(conn.deck, conn.deckTo) ||
+                activeDeck > Math.max(conn.deck, conn.deckTo)
+              ) {
+                continue;
+              }
+            } else if (conn.deck !== activeDeck && conn.deckTo !== activeDeck) {
+              continue;
+            }
           }
           const isRelated =
             selectedLocationId != null &&

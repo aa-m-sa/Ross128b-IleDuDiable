@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { LOCATION_TYPE_STYLES, type Deck, type StationLocation } from '../types/station';
+import {
+  LOCATION_TYPES,
+  LOCATION_TYPE_STYLES,
+  type Deck,
+  type LocationType,
+  type StationLocation,
+} from '../types/station';
 import { formatCoordSummary, getShortLabel, laneIndex, locationCoversDeck } from '../utils/geometry';
 
 interface LocationIndexSidebarProps {
@@ -21,16 +27,20 @@ const LocationIndexSidebarInner: React.FC<LocationIndexSidebarProps> = ({
   onPinSector,
 }) => {
   const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<LocationType | 'all'>('all');
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = locations.filter((l) => {
       if (l.layer === 'artery') return false;
       if (l.zone === 'ring' && !locationCoversDeck(l, activeDeck)) return false;
+      if (typeFilter !== 'all' && l.type !== typeFilter) return false;
       if (!q) return true;
       const shortLbl = getShortLabel(l, 14).toLowerCase();
       return (
         l.name.toLowerCase().includes(q) ||
+        l.id.toLowerCase().includes(q) ||
+        l.notes.toLowerCase().includes(q) ||
         shortLbl.includes(q) ||
         formatCoordSummary(l).toLowerCase().includes(q)
       );
@@ -49,7 +59,7 @@ const LocationIndexSidebarInner: React.FC<LocationIndexSidebarProps> = ({
       return a.name.localeCompare(b.name);
     });
     return list;
-  }, [locations, activeDeck, query]);
+  }, [locations, activeDeck, query, typeFilter]);
 
   return (
     <aside className="index-sidebar" aria-label="Location Index">
@@ -65,10 +75,24 @@ const LocationIndexSidebarInner: React.FC<LocationIndexSidebarProps> = ({
         <Search size={12} />
         <input
           type="text"
-          placeholder="Filter index..."
+          placeholder="Filter names, sectors, notes..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+      </div>
+      <div className="index-type-filter">
+        <select
+          aria-label="Filter index by location type"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as LocationType | 'all')}
+        >
+          <option value="all">All types</option>
+          {LOCATION_TYPES.filter((t) => t !== 'walkway' && t !== 'tramway').map((t) => (
+            <option key={t} value={t}>
+              {LOCATION_TYPE_STYLES[t].label}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="index-list">
         {items.map((loc) => {

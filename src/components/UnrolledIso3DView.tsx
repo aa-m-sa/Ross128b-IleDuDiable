@@ -73,10 +73,22 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
   onPinSector,
   svgRef,
 }) => {
-  const [stripRange, setStripRange] = useState<StripRange>('1-24');
+  const [stripRange, setStripRange] = useState<StripRange>(() =>
+    pinnedSector <= 24 ? '1-24' : '25-48'
+  );
   const [deckGap, setDeckGap] = useState<number>(62);
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
   const simLayerRef = useRef<SVGGElement | null>(null);
+
+  // Auto-switch between Sectors 01-24 and 25-48 when the selected location or pinned sector moves halves
+  useEffect(() => {
+    const selLoc = selectedLocationId
+      ? locations.find((l) => l.id === selectedLocationId && l.zone === 'ring')
+      : null;
+    const targetSec = selLoc?.sectorStart ?? pinnedSector;
+    const desired: StripRange = targetSec <= 24 ? '1-24' : '25-48';
+    setStripRange((cur) => (cur === 'window' || cur === desired ? cur : desired));
+  }, [selectedLocationId, pinnedSector, locations]);
 
   // When top bar is on 'all', focus Deck 1 by default (user can click any deck tab on the left)
   const focusedDeck: Deck = activeDeck === 'all' ? 1 : activeDeck;

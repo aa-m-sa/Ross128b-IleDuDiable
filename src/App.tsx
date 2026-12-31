@@ -22,9 +22,10 @@ import {
   type Deck,
   type Lane,
   type LocationType,
+  type StationLocation,
 } from './types/station';
 import { downloadLocationsCsv, exportPngPlate, exportSvgPlate } from './utils/exportSvg';
-import { detectOverlaps } from './utils/geometry';
+import { detectOverlaps, locationCoversDeck } from './utils/geometry';
 import { computeConnectivityAudit, planWalkingConnections } from './utils/connections';
 import { computeStationMetrics } from './utils/stationMetrics';
 
@@ -36,7 +37,7 @@ export const App: React.FC = () => {
 
   const [activeDeck, setActiveDeck] = useState<Deck | 'all'>('all');
   const [unrolledMode, setUnrolledMode] = useState<'2d' | 'iso3d'>('2d');
-  const [layoutMode, setLayoutMode] = useState<'split' | 'strip'>('split');
+  const [layoutMode, setLayoutMode] = useState<'split' | 'strip'>('strip');
   const [toolMode, setToolMode] = useState<'block' | 'marker'>('block');
   const [labelMode, setLabelMode] = useState<LabelMode>('balloons');
   const [showBulkheads, setShowBulkheads] = useState<boolean>(true);
@@ -183,13 +184,40 @@ export const App: React.FC = () => {
     [store.deleteLocation]
   );
 
+  const ensureLocationDeckVisible = useCallback(
+    (loc: StationLocation) => {
+      if (loc.zone !== 'ring' || loc.deckStart == null) return;
+      if (activeDeck !== 'all') {
+        if (!locationCoversDeck(loc, activeDeck)) {
+          setActiveDeck(loc.deckStart);
+        }
+      } else if (unrolledMode === 'iso3d' && !locationCoversDeck(loc, 1)) {
+        // 3D Decks focuses Deck 1 when activeDeck is 'all', so switch to the location's deck
+        setActiveDeck(loc.deckStart);
+      }
+    },
+    [activeDeck, unrolledMode]
+  );
+
   const handleInspectorSelect = useCallback(
     (id: string) => {
       setSelectedLocationId(id);
       const loc = store.locations.find((l) => l.id === id);
-      if (loc?.sectorStart) setPinnedSector(loc.sectorStart);
+      if (loc) {
+        if (loc.sectorStart != null) setPinnedSector(loc.sectorStart);
+        ensureLocationDeckVisible(loc);
+      }
     },
-    [store.locations]
+    [store.locations, ensureLocationDeckVisible]
+  );
+
+  const handleTableJump = useCallback(
+    (loc: StationLocation) => {
+      if (loc.sectorStart != null) setPinnedSector(loc.sectorStart);
+      ensureLocationDeckVisible(loc);
+      setTab('hybrid');
+    },
+    [ensureLocationDeckVisible]
   );
 
   const handleToggleTheme = useCallback(
@@ -332,7 +360,7 @@ export const App: React.FC = () => {
             locations={store.locations}
             activeDeck={activeDeck}
             selectedLocationId={selectedLocationId}
-            onSelectLocation={setSelectedLocationId}
+            onSelectLocation={handleInspectorSelect}
             onHoverSector={setHoveredSector}
             onPinSector={setPinnedSector}
           />
@@ -674,6 +702,7 @@ export const App: React.FC = () => {
                   trafficSim={trafficSim}
                   pinnedSector={pinnedSector}
                   selectedLocationId={selectedLocationId}
+                  typeFilter={typeFilter}
                   theme={theme}
                   onSelectLocation={setSelectedLocationId}
                   onPinSector={setPinnedSector}
@@ -690,6 +719,7 @@ export const App: React.FC = () => {
                   trafficSim={trafficSim}
                   sector={activeSector}
                   selectedLocationId={selectedLocationId}
+                  typeFilter={typeFilter}
                   onSelectLocation={setSelectedLocationId}
                 />
               </section>
@@ -702,10 +732,7 @@ export const App: React.FC = () => {
                 locations={store.locations}
                 selectedLocationId={selectedLocationId}
                 onSelectLocation={setSelectedLocationId}
-                onJumpToSector={(sec) => {
-                  setPinnedSector(sec);
-                  setTab('hybrid');
-                }}
+                onJumpToLocation={handleTableJump}
               />
             </section>
           )}

@@ -538,12 +538,17 @@ export class StationTrafficSim {
         }
       } else if (c.kind === 'vertical_lift' && c.deckTo != null) {
         const pt = c.path[0];
-        this.addEdge(
-          { sector: pt.sector, lane: pt.laneIdx, deck: c.deck, deckFrac: 0.18 },
-          { sector: pt.sector, lane: pt.laneIdx, deck: c.deckTo, deckFrac: 0.18 },
-          1.1,
-          true
-        );
+        const dMin = Math.min(c.deck, c.deckTo);
+        const dMax = Math.max(c.deck, c.deckTo);
+        // Step through every intermediate deck so pedestrians can board/exit at each atrium balcony level
+        for (let d = dMin; d < dMax; d++) {
+          this.addEdge(
+            { sector: pt.sector, lane: pt.laneIdx, deck: d, deckFrac: 0.18 },
+            { sector: pt.sector, lane: pt.laneIdx, deck: d + 1, deckFrac: 0.18 },
+            1.4,
+            true
+          );
+        }
       } else if (c.kind === 'direct' && c.path.length >= 2) {
         const locA = locById.get(c.fromId);
         const locB = locById.get(c.toId);

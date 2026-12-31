@@ -230,4 +230,43 @@ describe('planWalkingConnections', () => {
     expect(audit.isolatedIds.has('iso-d2')).toBe(true);
     expect(audit.isolatedIds.has('shop-d1')).toBe(false);
   });
+
+  it('plans scenic lifts / escalators inside multi-deck atriums but not single-deck atriums', () => {
+    const multiDeckPlaza = makeLoc({
+      id: 'plaza',
+      name: 'Plaza',
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 1,
+      sectorEnd: 2,
+      laneStart: 'C',
+      laneEnd: 'D',
+      deckStart: 1,
+      deckEnd: 4,
+    });
+    const singleDeckPark = makeLoc({
+      id: 'small-park',
+      name: 'Small Park',
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 10,
+      sectorEnd: 10,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1,
+      deckEnd: 1,
+    });
+
+    const conns = planWalkingConnections(
+      [multiDeckPlaza, singleDeckPark],
+      DEFAULT_CONNECTION_RULES
+    );
+    const plazaLift = conns.find(
+      (c) => c.kind === 'vertical_lift' && c.fromId === 'plaza'
+    );
+    expect(plazaLift).toBeDefined();
+    expect(plazaLift!.deck).toBe(1);
+    expect(plazaLift!.deckTo).toBe(4);
+    expect(conns.find((c) => c.kind === 'vertical_lift' && c.fromId === 'small-park')).toBeUndefined();
+  });
 });
