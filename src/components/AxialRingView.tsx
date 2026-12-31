@@ -15,6 +15,7 @@ import { SvgScaleBar } from './SvgScaleBar';
 import { expandDecks, expandSectors, formatCoordSummary, getShortLabel } from '../utils/geometry';
 import type { LabelMode } from './UnrolledPlanView';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface AxialRingViewProps {
   locations: StationLocation[];
@@ -134,110 +135,79 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
 }) => {
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
   const [balloonScope, setBalloonScope] = useState<'nearby' | 'all' | 'selected'>('nearby');
-  const simLayerRef = useRef<SVGGElement | null>(null);
+  const svgElRef = useRef<SVGSVGElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sectorAngle = SECTOR_ANGLE;
   const outerHullR = OUTER_HULL_R;
 
-  // Imperative 60fps polar SVG overlay synced with the shared station traffic simulation
+  // Decoupled 2D <canvas> traffic overlay (zero static SVG hatch/path re-rasterization per frame!)
   useEffect(() => {
-    const g = simLayerRef.current;
-    if (!g) return;
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    while (g.firstChild) g.removeChild(g.firstChild);
-
-    const simInit = trafficSim.simRef.current;
-    const pedEls: SVGCircleElement[] = simInit.pedestrians.map((p) => {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('r', p.isInterior ? '1.6' : '1.45');
-      c.setAttribute('fill', p.isInterior ? '#0284c7' : '#d97706');
-      c.setAttribute('opacity', '0.88');
-      g.appendChild(c);
-      return c;
-    });
-
-    const tramEls: SVGRectElement[] = [];
-    for (const tram of simInit.trams) {
-      const fill =
-        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
-      const stroke =
-        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
-      for (let cIdx = 0; cIdx < 2; cIdx++) {
-        const r = document.createElementNS(SVG_NS, 'rect');
-        r.setAttribute('width', tram.kind === 'secondary' ? '5.4' : '6.2');
-        r.setAttribute('height', '2.8');
-        r.setAttribute('rx', '0.9');
-        r.setAttribute('fill', fill);
-        r.setAttribute('stroke', stroke);
-        r.setAttribute('stroke-width', '0.5');
-        g.appendChild(r);
-        tramEls.push(r);
-      }
-    }
-
-    const elevEls: SVGCircleElement[] = simInit.spokeElevators.map(() => {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('r', '2.8');
-      c.setAttribute('fill', '#38bdf8');
-      c.setAttribute('stroke', '#0369a1');
-      c.setAttribute('stroke-width', '0.8');
-      g.appendChild(c);
-      return c;
-    });
-
-    const pedInt = new Uint8Array(pedEls.length);
-    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
+    const canvas = simCanvasRef.current;
+    if (!canvas) return;
 
     return trafficSim.subscribe((sim) => {
-      for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
+      const ctx = prepareCanvasForSvg(canvas, svgElRef.current, VIEW_W, VIEW_H);
+      if (!ctx) return;
+
+      // Pedestrians
+      ctx.globalAlpha = 0.88;
+      for (let i = 0; i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
         const a = (pt.sector - 0.5) * sectorAngle;
         const r = INNER_RING_R + (4 - pt.deck + (1 - pt.deckFrac)) * DECK_BAND;
-        const el = pedEls[i];
-        el.setAttribute('cx', (Math.sin(a) * r).toFixed(1));
-        el.setAttribute('cy', (-Math.cos(a) * r).toFixed(1));
-        const flag = ped.isInterior ? 1 : 0;
-        if (pedInt[i] !== flag) {
-          pedInt[i] = flag;
-          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-          el.setAttribute('r', ped.isInterior ? '1.7' : '1.45');
-        }
+        const px = CX + Math.sin(a) * r;
+        const py = CY - Math.cos(a) * r;
+        ctx.fillStyle = ped.isInterior ? '#0284c7' : '#d97706';
+        ctx.beginPath();
+        ctx.arc(px, py, ped.isInterior ? 1.7 : 1.45, 0, Math.PI * 2);
+        ctx.fill();
       }
+      ctx.globalAlpha = 1;
 
-      let tIdx = 0;
+      // Trams
+      ctx.lineWidth = 0.5;
       for (const tram of sim.trams) {
+        const pal = getTramPalette(tram.kind);
+        ctx.fillStyle = pal.fill;
+        ctx.strokeStyle = pal.stroke;
+        const w = tram.kind === 'secondary' ? 5.4 : 6.2;
+        const h = 2.8;
+        const deckBandPos = 4 - tram.deck + 0.55;
         for (const carOff of [-0.14, 0.14]) {
-          const el = tramEls[tIdx++];
-          if (!el) continue;
           const sCar =
             tram.minSector != null
               ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
               : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
           const a = (sCar - 0.5) * sectorAngle;
-          const deckBandPos = 4 - tram.deck + 0.55;
           const r = INNER_RING_R + deckBandPos * DECK_BAND + tram.laneOffset * 3.5;
-          const tx = Math.sin(a) * r;
-          const ty = -Math.cos(a) * r;
-          const deg = (a * 180) / Math.PI;
-          el.setAttribute(
-            'transform',
-            `translate(${tx.toFixed(1)},${ty.toFixed(1)}) rotate(${deg.toFixed(1)}) translate(-3.1,-1.4)`
-          );
+          ctx.save();
+          ctx.translate(CX + Math.sin(a) * r, CY - Math.cos(a) * r);
+          ctx.rotate(a);
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+          ctx.strokeRect(-w / 2, -h / 2, w, h);
+          ctx.restore();
         }
       }
 
-      for (let i = 0; i < elevEls.length && i < sim.spokeElevators.length; i++) {
+      // Spoke Elevators
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#0369a1';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < sim.spokeElevators.length; i++) {
         const ev = sim.spokeElevators[i];
         const rad = (ev.spokeAngleDeg * Math.PI) / 180;
         const r = TRANSFER_R + ev.radialT * (outerHullR - TRANSFER_R - 4);
         const perp = ev.sideOffset * 12;
-        const ex = Math.sin(rad) * r + Math.cos(rad) * perp;
-        const ey = -Math.cos(rad) * r + Math.sin(rad) * perp;
-        elevEls[i].setAttribute('cx', ex.toFixed(1));
-        elevEls[i].setAttribute('cy', ey.toFixed(1));
+        const ex = CX + Math.sin(rad) * r + Math.cos(rad) * perp;
+        const ey = CY - Math.cos(rad) * r + Math.sin(rad) * perp;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     });
-  }, [trafficSim, trafficSim.version, sectorAngle, outerHullR]);
+  }, [trafficSim, sectorAngle, outerHullR]);
 
   // Map each (sector, deck) to the primary non-artery, non-marker location occupying it
   const cellOccupancy = useMemo(() => {
@@ -405,12 +375,14 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
           </button>
         </div>
       )}
-      <svg
-        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        className="axial-svg"
-        role="img"
-        aria-label="Axial Ring View"
-      >
+      <div className="svg-canvas-stage axial-stage">
+        <svg
+          ref={svgElRef}
+          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+          className="axial-svg"
+          role="img"
+          aria-label="Axial Ring View"
+        >
         <g transform={`translate(${CX}, ${CY})`}>
           {/* Spin direction indicator */}
           <path
@@ -557,8 +529,7 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
             );
           })}
 
-          {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators) */}
-          <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
+          {/* Live synchronized traffic now painted on decoupled <canvas> overlay */}
 
           {/* Perimeter Short-Name Stick-and-Balloon Callouts (active rendered last on top) */}
           {[...balloons]
@@ -637,7 +608,9 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
           segments={2}
           label="SCALE (AXIAL)"
         />
-      </svg>
+        </svg>
+        <canvas ref={simCanvasRef} className="sim-canvas-overlay" />
+      </div>
     </div>
   );
 };

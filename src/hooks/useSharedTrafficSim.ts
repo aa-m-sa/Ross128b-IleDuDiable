@@ -15,15 +15,36 @@ export interface SharedTrafficSim {
   version: number;
 }
 
+const SIM_RUNNING_STORAGE_KEY = 'ile-du-diable:sim-running';
+
+function loadInitialSimRunning(): boolean {
+  try {
+    const saved = window.localStorage.getItem(SIM_RUNNING_STORAGE_KEY);
+    if (saved === 'false') return false;
+    if (saved === 'true') return true;
+  } catch {
+    // Ignore storage access errors (private mode / SSR / test env)
+  }
+  return true;
+}
+
 export function useSharedTrafficSim(
   locations: StationLocation[],
   connections: WalkingConnection[],
   selectedLocationId: string | null,
   pedestrianCount = 240
 ): SharedTrafficSim {
-  const [running, setRunning] = useState<boolean>(true);
+  const [running, setRunning] = useState<boolean>(loadInitialSimRunning);
   const [speed, setSpeed] = useState<number>(1);
   const [version, setVersion] = useState<number>(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIM_RUNNING_STORAGE_KEY, String(running));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [running]);
 
   const simRef = useRef<StationTrafficSim>(
     new StationTrafficSim(locations, connections, selectedLocationId, pedestrianCount)

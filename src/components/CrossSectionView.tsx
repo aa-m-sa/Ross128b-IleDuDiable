@@ -25,6 +25,7 @@ import {
 } from '../utils/geometry';
 import type { LabelMode } from './UnrolledPlanView';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface CrossSectionViewProps {
   locations: StationLocation[];
@@ -105,9 +106,8 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
   onSelectLocation,
 }) => {
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
-  const simLayerRef = useRef<SVGGElement | null>(null);
-  const sectorRef = useRef<number>(sector);
-  sectorRef.current = sector;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
   const useBalloons = labelMode === 'balloons';
 
@@ -118,65 +118,20 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
   const totalW = ml + gridW + mr;
   const totalH = MT + gridH + 46;
 
-  // Imperative 60fps cross-section overlay synced with the shared station traffic simulation
+  const xsecCfgRef = useRef({ sector, ml, totalW, totalH });
+  xsecCfgRef.current = { sector, ml, totalW, totalH };
+
+  // Imperative 60fps decoupled <canvas> cross-section overlay synced with shared traffic simulation
   useEffect(() => {
-    const g = simLayerRef.current;
-    if (!g) return;
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    while (g.firstChild) g.removeChild(g.firstChild);
+    const renderTick = (sim: typeof trafficSim.simRef.current) => {
+      const canvas = simCanvasRef.current;
+      if (!canvas) return;
+      const { sector: curSec, ml: curMl, totalW: curW, totalH: curH } = xsecCfgRef.current;
+      const ctx = prepareCanvasForSvg(canvas, svgRef.current, curW, curH);
+      if (!ctx) return;
 
-    const simInit = trafficSim.simRef.current;
-    const pedEls: SVGCircleElement[] = simInit.pedestrians.map((p) => {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('r', p.isInterior ? '2.8' : '2.5');
-      c.setAttribute('fill', p.isInterior ? '#0284c7' : '#d97706');
-      c.setAttribute('stroke', '#ffffff');
-      c.setAttribute('stroke-width', '0.6');
-      g.appendChild(c);
-      return c;
-    });
+      ctx.translate(curMl, MT);
 
-    const tramEls: SVGRectElement[] = simInit.trams.map((tram) => {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '9');
-      r.setAttribute('height', '6.5');
-      r.setAttribute('rx', '1.5');
-      r.setAttribute(
-        'fill',
-        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444'
-      );
-      r.setAttribute(
-        'stroke',
-        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d'
-      );
-      r.setAttribute('stroke-width', '0.8');
-      g.appendChild(r);
-      return r;
-    });
-
-    const elevEls: SVGRectElement[] = simInit.spokeElevators.map(() => {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '8');
-      r.setAttribute('height', '10');
-      r.setAttribute('rx', '1.5');
-      r.setAttribute('fill', '#38bdf8');
-      r.setAttribute('stroke', '#0369a1');
-      r.setAttribute('stroke-width', '0.9');
-      g.appendChild(r);
-      return r;
-    });
-
-    const pedVis = new Uint8Array(pedEls.length);
-    const pedInt = new Uint8Array(pedEls.length);
-    for (let i = 0; i < pedEls.length; i++) {
-      pedVis[i] = 2;
-      pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
-    }
-    const tramVis = new Uint8Array(tramEls.length).fill(2);
-    const elevVis = new Uint8Array(elevEls.length).fill(2);
-
-    const renderTick = (sim: typeof simInit) => {
-      const curSec = sectorRef.current;
       const spoke = SPOKES.find(
         (sp) => sp.progradeSector === curSec || sp.retrogradeSector === curSec
       );
@@ -187,83 +142,61 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
         return Math.abs(d);
       };
 
-      for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
+      // Pedestrians
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.6;
+      for (let i = 0; i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
-        const el = pedEls[i];
-        if (sectorDist(pt.sector) > 0.55) {
-          if (pedVis[i] !== 0) {
-            pedVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (sectorDist(pt.sector) > 0.55) continue;
         const px = (pt.lane + 0.5) * CELL_W;
         const py = (4 - pt.deck + (1 - pt.deckFrac)) * CELL_H;
-        if (pedVis[i] !== 1) {
-          pedVis[i] = 1;
-          el.setAttribute('visibility', 'visible');
-        }
-        el.setAttribute('cx', px.toFixed(1));
-        el.setAttribute('cy', py.toFixed(1));
-        const flag = ped.isInterior ? 1 : 0;
-        if (pedInt[i] !== flag) {
-          pedInt[i] = flag;
-          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-          el.setAttribute('r', ped.isInterior ? '2.9' : '2.5');
-        }
+        ctx.fillStyle = ped.isInterior ? '#0284c7' : '#d97706';
+        ctx.beginPath();
+        ctx.arc(px, py, ped.isInterior ? 2.9 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
 
-      for (let i = 0; i < tramEls.length && i < sim.trams.length; i++) {
+      // Trams
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < sim.trams.length; i++) {
         const tram = sim.trams[i];
-        const el = tramEls[i];
-        if (sectorDist(tram.sector) > 0.55) {
-          if (tramVis[i] !== 0) {
-            tramVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (sectorDist(tram.sector) > 0.55) continue;
         const tx = (tram.lane + 0.5 + tram.laneOffset * 1.4) * CELL_W;
         const ty = (4 - tram.deck + 0.74) * CELL_H;
-        if (tramVis[i] !== 1) {
-          tramVis[i] = 1;
-          el.setAttribute('visibility', 'visible');
-        }
-        el.setAttribute('x', (tx - 4.5).toFixed(1));
-        el.setAttribute('y', (ty - 3.25).toFixed(1));
+        const pal = getTramPalette(tram.kind);
+        ctx.fillStyle = pal.fill;
+        ctx.strokeStyle = pal.stroke;
+        ctx.fillRect(tx - 4.5, ty - 3.25, 9, 6.5);
+        ctx.strokeRect(tx - 4.5, ty - 3.25, 9, 6.5);
       }
 
-      for (let i = 0; i < elevEls.length && i < sim.spokeElevators.length; i++) {
-        const ev = sim.spokeElevators[i];
-        const el = elevEls[i];
-        if (!spoke || ev.spokeAngleDeg !== spoke.angleDeg || ev.radialT < 0.68) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
+      // Spoke Elevators
+      if (spoke) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#0369a1';
+        ctx.lineWidth = 0.9;
+        for (let i = 0; i < sim.spokeElevators.length; i++) {
+          const ev = sim.spokeElevators[i];
+          if (ev.spokeAngleDeg !== spoke.angleDeg || ev.radialT < 0.68) continue;
+          const deckFloat = Math.max(1, Math.min(4.2, 1 + ((1 - ev.radialT) / 0.28) * 3));
+          const ex = 3 * CELL_W + ev.sideOffset * 32;
+          const ey = (4 - deckFloat + 0.5) * CELL_H;
+          ctx.fillRect(ex - 4, ey - 5, 8, 10);
+          ctx.strokeRect(ex - 4, ey - 5, 8, 10);
         }
-        const deckFloat = Math.max(1, Math.min(4.2, 1 + ((1 - ev.radialT) / 0.28) * 3));
-        const ex = 3 * CELL_W + ev.sideOffset * 32;
-        const ey = (4 - deckFloat + 0.5) * CELL_H;
-        if (elevVis[i] !== 1) {
-          elevVis[i] = 1;
-          el.setAttribute('visibility', 'visible');
-        }
-        el.setAttribute('x', (ex - 4).toFixed(1));
-        el.setAttribute('y', (ey - 5).toFixed(1));
       }
     };
 
     renderSimTickRef.current = renderTick;
     return trafficSim.subscribe(renderTick);
-  }, [trafficSim, trafficSim.version]);
+  }, [trafficSim]);
 
-  // Immediately update existing sim nodes when hovered/pinned sector changes (zero DOM recreation!)
+  // Immediately repaint canvas when sector or layout width changes (even when paused)
   useEffect(() => {
     renderSimTickRef.current?.(trafficSim.simRef.current);
-  }, [sector, trafficSim]);
+  }, [sector, ml, totalW, totalH, trafficSim]);
 
   const { sectorLocs, sectorMarkers } = useMemo(() => {
     const matching = locations.filter((l) => locationCoversSector(l, sector));
@@ -325,12 +258,14 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
 
   return (
     <div className="xsec-wrapper">
-      <svg
-        viewBox={`0 0 ${totalW} ${totalH}`}
-        className="xsec-svg"
-        role="img"
-        aria-label={`Hull Cross-Section for Sector ${sector}`}
-      >
+      <div className="svg-canvas-stage xsec-stage">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${totalW} ${totalH}`}
+          className="xsec-svg"
+          role="img"
+          aria-label={`Hull Cross-Section for Sector ${sector}`}
+        >
         <g transform={`translate(${ml}, ${MT})`}>
           {/* Outer bulk shield outline */}
           <rect
@@ -699,8 +634,7 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
             );
           })}
 
-          {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators in this sector) */}
-          <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
+          {/* Live synchronized traffic now painted on decoupled <canvas> overlay */}
 
           {/* Left & Right Callout Balloon Columns (active sorted last for top z-order) */}
           {[...balloons]
@@ -786,7 +720,9 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
         <text x={ml} y={MT + gridH + 39} className="svg-scale-caption">
           H: TRUE SCALE · V: 4.5 m/DECK
         </text>
-      </svg>
+        </svg>
+        <canvas ref={simCanvasRef} className="sim-canvas-overlay" />
+      </div>
     </div>
   );
 };

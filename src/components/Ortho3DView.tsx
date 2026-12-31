@@ -318,6 +318,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     edgeBackDefault: THREE.LineBasicMaterial;
     edgeFrontSelected: THREE.LineBasicMaterial;
     edgeBackSelected: THREE.LineBasicMaterial;
+    depthPrepassMat: THREE.MeshBasicMaterial;
+    mergedDepthMesh: THREE.Mesh | null;
     tunnelCasingMat: THREE.LineBasicMaterial;
     pinCageMat: THREE.LineBasicMaterial | null;
     cutawayHlWireMat: THREE.LineBasicMaterial | null;
@@ -329,7 +331,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       isArtery: boolean,
       cutaway: boolean,
       hasSel: boolean
-    ) => THREE.MeshStandardMaterial;
+    ) => THREE.MeshLambertMaterial;
     buildingEntries: Map<
       string,
       {
@@ -340,7 +342,6 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         coversActiveDeck: boolean;
         cutaway: boolean;
         meshes: THREE.Mesh[];
-        depthMeshes: THREE.Mesh[];
         geometries: Array<{ geo: THREE.BufferGeometry; pos: THREE.Vector3; edgeAngle: number }>;
       }
     >;
@@ -384,6 +385,29 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const onPinRef = useRef(onPinSector);
   onPinRef.current = onPinSector;
 
+  const pushTrianglesToBatch = (
+    geo: THREE.BufferGeometry,
+    pos: THREE.Vector3,
+    dest: number[]
+  ) => {
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr) return;
+    const ox = pos.x;
+    const oy = pos.y;
+    const oz = pos.z;
+    const idx = geo.getIndex();
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) {
+        const vi = idx.getX(i);
+        dest.push(posAttr.getX(vi) + ox, posAttr.getY(vi) + oy, posAttr.getZ(vi) + oz);
+      }
+    } else {
+      for (let i = 0; i < posAttr.count; i++) {
+        dest.push(posAttr.getX(i) + ox, posAttr.getY(i) + oy, posAttr.getZ(i) + oz);
+      }
+    }
+  };
+
   // Initialize renderer, camera, controls once
   useEffect(() => {
     const container = mountRef.current;
@@ -410,7 +434,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
@@ -1114,9 +1138,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
     const selectionOutlineColor = isDark ? 0xfbbf24 : 0xd97706;
 
-    // Pool MeshStandardMaterials by (type, selection, activeDeck, atrium, artery, cutaway, hasSel)
+    // Pool MeshLambertMaterials (Gouraud shading — much faster than PBR on integrated GPUs)
     // Shared with selectionEffect so clicking a building swaps materials in-place (<1 ms, 0 rebuilds!)
-    const blockMatPool = new Map<string, THREE.MeshStandardMaterial>();
+    const blockMatPool = new Map<string, THREE.MeshLambertMaterial>();
     const getBlockMat = (
       color3d: string | number,
       isSel: boolean,
@@ -1125,7 +1149,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       isArtery: boolean,
       cutaway = false,
       hasSel = false
-    ): THREE.MeshStandardMaterial => {
+    ): THREE.MeshLambertMaterial => {
       const key = `${color3d}:${isSel ? 1 : 0}:${isOnActiveDeck ? 1 : 0}:${isAtrium ? 1 : 0}:${isArtery ? 1 : 0}:${cutaway ? 1 : 0}:${hasSel ? 1 : 0}`;
       const existing = blockMatPool.get(key);
       if (existing) return existing;
@@ -1148,7 +1172,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 : cutaway
                   ? 0.38
                   : 0.4;
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = new THREE.MeshLambertMaterial({
         color:
           isSel && isOnActiveDeck
             ? new THREE.Color(color3d).lerp(new THREE.Color(0xffffff), 0.22)
@@ -1159,8 +1183,6 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         side: isArtery ? THREE.DoubleSide : THREE.FrontSide,
         emissive: isSel && isOnActiveDeck ? new THREE.Color(color3d) : new THREE.Color(0x000000),
         emissiveIntensity: isSel && isOnActiveDeck ? 0.34 : 0,
-        roughness: isSel ? 0.32 : cutaway ? 0.55 : 0.6,
-        metalness: 0.05,
       });
       blockMatPool.set(key, mat);
       return mat;
@@ -1241,7 +1263,6 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         coversActiveDeck: boolean;
         cutaway: boolean;
         meshes: THREE.Mesh[];
-        depthMeshes: THREE.Mesh[];
         geometries: Array<{ geo: THREE.BufferGeometry; pos: THREE.Vector3; edgeAngle: number }>;
       }
     >();
@@ -1274,7 +1295,6 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       coversActiveDeck: boolean,
       cutaway: boolean,
       mesh: THREE.Mesh,
-      depthMesh: THREE.Mesh | null,
       geo: THREE.BufferGeometry,
       pos: THREE.Vector3,
       edgeAngle: number
@@ -1289,19 +1309,18 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           coversActiveDeck,
           cutaway,
           meshes: [],
-          depthMeshes: [],
           geometries: [],
         };
         buildingEntries.set(loc.id, rec);
       }
       rec.meshes.push(mesh);
-      if (depthMesh) rec.depthMeshes.push(depthMesh);
       rec.geometries.push({ geo, pos: pos.clone(), edgeAngle });
     };
 
-    // Batch all non-selected building wireframes into 2 shared LineSegments draw calls (~500 draw calls -> 3!)
+    // Batch all non-selected building wireframes & depth-prepass triangles (~740 draw calls -> 4!)
     const batchedActiveEdgePos: number[] = [];
     const batchedGhostEdgePos: number[] = [];
+    const batchedDepthPos: number[] = [];
     const pushEdgesToBatch = (
       edgesGeo: THREE.EdgesGeometry,
       pos: THREE.Vector3,
@@ -1341,17 +1360,14 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       if (!isOnActiveDeck) {
         pushEdgesToBatch(edgesGeo, pos, batchedGhostEdgePos);
         edgesGeo.dispose();
-        registerBuildingPiece(loc, color3d, isAtrium, false, false, cutaway, mesh, null, geo, pos, edgeAngle);
+        registerBuildingPiece(loc, color3d, isAtrium, false, false, cutaway, mesh, geo, pos, edgeAngle);
         return;
       }
 
-      // Depth-only front-face prepass (runs after translucent fills & glowing nodes)
-      const depthMesh = new THREE.Mesh(geo, depthPrepassMat);
-      depthMesh.position.copy(pos);
-      depthMesh.renderOrder = 3;
-      group.add(depthMesh);
+      // Accumulate into single merged depth-only prepass draw call (~240 draw calls -> 1!)
+      pushTrianglesToBatch(geo, pos, batchedDepthPos);
 
-      registerBuildingPiece(loc, color3d, isAtrium, false, true, cutaway, mesh, depthMesh, geo, pos, edgeAngle);
+      registerBuildingPiece(loc, color3d, isAtrium, false, true, cutaway, mesh, geo, pos, edgeAngle);
       pushEdgesToBatch(edgesGeo, pos, batchedActiveEdgePos);
       edgesGeo.dispose();
     };
@@ -1372,12 +1388,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           1,
           true
         );
-        const groundMat = new THREE.MeshStandardMaterial({
+        const groundMat = new THREE.MeshLambertMaterial({
           color: isDark ? 0x1e293b : 0xdbe4ef,
           side: THREE.DoubleSide,
           transparent: true,
           opacity: isDark ? 0.58 : 0.62,
-          roughness: 0.85,
           depthWrite: false,
         });
         const groundShell = new THREE.Mesh(groundGeo, groundMat);
@@ -1548,7 +1563,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const hubGeo = new THREE.CylinderGeometry(1.4, 1.4, 2.2, 24);
       const hubMesh = new THREE.Mesh(
         hubGeo,
-        new THREE.MeshStandardMaterial({ color: hullColor, roughness: 0.7 })
+        new THREE.MeshLambertMaterial({ color: hullColor })
       );
       group.add(hubMesh);
 
@@ -1556,7 +1571,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       transferGeo.rotateX(Math.PI / 2);
       const transferMesh = new THREE.Mesh(
         transferGeo,
-        new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.6 })
+        new THREE.MeshLambertMaterial({ color: frameColor })
       );
       group.add(transferMesh);
 
@@ -1570,12 +1585,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const spokeGeo = new THREE.BoxGeometry(spokeLen, 0.55, 0.55);
         const spokeMesh = new THREE.Mesh(
           spokeGeo,
-          new THREE.MeshStandardMaterial({
+          new THREE.MeshLambertMaterial({
             color: frameColor,
             transparent: true,
             opacity: 0.24,
             depthWrite: false,
-            roughness: 0.7,
           })
         );
         const midR = TRANSFER_R + spokeLen / 2;
@@ -1599,11 +1613,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         if (dock) {
           const style = LOCATION_TYPE_STYLES[dock.type];
           const dGeo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
-          const dMat = new THREE.MeshStandardMaterial({
+          const dMat = new THREE.MeshLambertMaterial({
             color: style.color3d,
             emissive: 0x000000,
             emissiveIntensity: 0,
-            roughness: 0.45,
           });
           const dMesh = new THREE.Mesh(dGeo, dMat);
           dMesh.position.set(Math.cos(theta) * TRANSFER_R, 0, -Math.sin(theta) * TRANSFER_R);
@@ -1615,12 +1628,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
         // Explicit Spoke Elevator Terminals on D1 (Albert Blvd & Tram Hub) and D3 (Main Promenade),
         // aligned directly to the spoke centerline (theta) so elevator pods glide straight into them
-        const termMat = new THREE.MeshStandardMaterial({
+        const termMat = new THREE.MeshLambertMaterial({
           color: 0x0ea5e9,
           transparent: true,
           opacity: 0.32,
           depthWrite: false,
-          roughness: 0.4,
         });
         const termEdgeMat = new THREE.LineBasicMaterial({
           color: isDark ? 0x38bdf8 : 0x0369a1,
@@ -1660,12 +1672,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           const tubeLen = Math.max(0.5, rOuterTube - rInnerTube);
           const tubeMidR = rInnerTube + tubeLen / 2;
           const shaftGeo = new THREE.BoxGeometry(0.42, tubeLen, 0.42);
-          const shaftMat = new THREE.MeshStandardMaterial({
+          const shaftMat = new THREE.MeshLambertMaterial({
             color: 0x38bdf8,
             transparent: true,
             opacity: 0.16,
             depthWrite: false,
-            roughness: 0.3,
           });
           const shaftMesh = new THREE.Mesh(shaftGeo, shaftMat);
           shaftMesh.position.set(Math.cos(theta) * tubeMidR, 0, -Math.sin(theta) * tubeMidR);
@@ -1777,7 +1788,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 if (isOnActiveDeck && editArteries) {
                   clickableMeshesRef.current.push(mesh);
                 }
-                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, false, mesh, null, geo, blockPos, 22);
+                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, false, mesh, geo, blockPos, 22);
 
                 if (isTransverse) {
                   // Wrap enclosed lane segments of a Stellar-Boom corridor in tunnel casings
@@ -1884,17 +1895,15 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
       // Auto-planned 3D walking connector tubes & vertical lift shafts (Full Ring)
       if (showConnections) {
-        const tubeMatDefault = new THREE.MeshStandardMaterial({
+        const tubeMatDefault = new THREE.MeshLambertMaterial({
           color: 0x14b8a6,
           transparent: true,
           opacity: 0.62,
-          roughness: 0.4,
         });
-        const diskMatDefault = new THREE.MeshStandardMaterial({
+        const diskMatDefault = new THREE.MeshLambertMaterial({
           color: 0x14b8a6,
           transparent: true,
           opacity: 0.45,
-          roughness: 0.5,
           depthWrite: false,
         });
         const upAxis = new THREE.Vector3(0, 1, 0);
@@ -2068,19 +2077,17 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             (l.layer === 'atrium' || l.type === 'open_area') &&
             locationCoversDeck(l, activeDeck)
         );
-        const balcMat = new THREE.MeshStandardMaterial({
+        const balcMat = new THREE.MeshLambertMaterial({
           color: isDark ? 0x34d399 : 0x059669,
           transparent: true,
           opacity: isDark ? 0.34 : 0.28,
           depthWrite: false,
           side: THREE.DoubleSide,
-          roughness: 0.65,
         });
-        const atrWalkMat = new THREE.MeshStandardMaterial({
+        const atrWalkMat = new THREE.MeshLambertMaterial({
           color: 0x10b981,
           transparent: true,
           opacity: 0.52,
-          roughness: 0.45,
         });
 
         for (const atr of atriums) {
@@ -2252,9 +2259,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         group.add(pedMesh);
 
         const tramGeo = new THREE.BoxGeometry(0.24, 0.62, 0.22);
-        const tramMat = new THREE.MeshStandardMaterial({
+        const tramMat = new THREE.MeshLambertMaterial({
           color: 0xffffff,
-          roughness: 0.35,
         });
         const tramMesh = new THREE.InstancedMesh(tramGeo, tramMat, sim.trams.length * 2);
         {
@@ -2274,11 +2280,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         group.add(tramMesh);
 
         const elevGeo = new THREE.BoxGeometry(0.26, 0.52, 0.26);
-        const elevMat = new THREE.MeshStandardMaterial({
+        const elevMat = new THREE.MeshLambertMaterial({
           color: 0x38bdf8,
           emissive: 0x0284c7,
           emissiveIntensity: 0.45,
-          roughness: 0.3,
         });
         const elevMesh = new THREE.InstancedMesh(elevGeo, elevMat, sim.spokeElevators.length);
         elevMesh.renderOrder = 3;
@@ -2336,7 +2341,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         const plateGeo = new THREE.BoxGeometry(totalX, isOuterHull ? 0.1 : 0.04, totalZ);
         const plate = new THREE.Mesh(
           plateGeo,
-          new THREE.MeshStandardMaterial({
+          new THREE.MeshLambertMaterial({
             color: hullColor,
             transparent: true,
             opacity: isOuterHull ? 0.88 : explodeDecks > 0.02 ? 0.14 : 0.06,
@@ -2446,7 +2451,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
                 if (isOnActiveDeck && editArteries) {
                   clickableMeshesRef.current.push(mesh);
                 }
-                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, true, mesh, null, boxGeo, boxPos, 15);
+                registerBuildingPiece(loc, style.color3d, false, true, isOnActiveDeck, true, mesh, boxGeo, boxPos, 15);
                 const { mode: pMode } = getArteryPassageMode(locations, sec, lanes[0], dLo);
                 if (pMode === 'tunnel') {
                   const casingGeo = new THREE.BoxGeometry(
@@ -2511,31 +2516,27 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
       // Auto-planned 3D walking flat floor paths, doorway portals & glass lift shafts (Cutaway)
       if (showConnections) {
-        const pathMatDefault = new THREE.MeshStandardMaterial({
+        const pathMatDefault = new THREE.MeshLambertMaterial({
           color: 0x14b8a6,
           transparent: true,
           opacity: 0.55,
-          roughness: 0.5,
           depthWrite: false,
         });
-        const portalMatDefault = new THREE.MeshStandardMaterial({
+        const portalMatDefault = new THREE.MeshLambertMaterial({
           color: 0x14b8a6,
           transparent: true,
           opacity: 0.58,
-          roughness: 0.45,
           depthWrite: false,
         });
-        const pathMatHighlight = new THREE.MeshStandardMaterial({
+        const pathMatHighlight = new THREE.MeshLambertMaterial({
           color: highlightColor,
           emissive: highlightColor,
           emissiveIntensity: 0.35,
-          roughness: 0.35,
         });
-        const liftGlassMat = new THREE.MeshStandardMaterial({
+        const liftGlassMat = new THREE.MeshLambertMaterial({
           color: isDark ? 0x38bdf8 : 0x0284c7,
           transparent: true,
           opacity: 0.32,
-          roughness: 0.2,
           depthWrite: false,
         });
         const liftFrameMat = new THREE.LineBasicMaterial({
@@ -2671,18 +2672,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             (l.layer === 'atrium' || l.type === 'open_area') &&
             locationCoversDeck(l, activeDeck)
         );
-        const balcMat = new THREE.MeshStandardMaterial({
+        const balcMat = new THREE.MeshLambertMaterial({
           color: isDark ? 0x34d399 : 0x059669,
           transparent: true,
           opacity: isDark ? 0.34 : 0.28,
           depthWrite: false,
-          roughness: 0.65,
         });
-        const atrWalkMat = new THREE.MeshStandardMaterial({
+        const atrWalkMat = new THREE.MeshLambertMaterial({
           color: 0x10b981,
           transparent: true,
           opacity: 0.52,
-          roughness: 0.45,
           depthWrite: false,
         });
         const secPitch = secW + sectorExplodeX;
@@ -2835,9 +2834,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         group.add(pedMesh);
 
         const tramGeo = new THREE.BoxGeometry(0.24, 0.65, 0.24);
-        const tramMat = new THREE.MeshStandardMaterial({
+        const tramMat = new THREE.MeshLambertMaterial({
           color: 0xffffff,
-          roughness: 0.35,
         });
         const tramMesh = new THREE.InstancedMesh(tramGeo, tramMat, sim.trams.length * 2);
         {
@@ -2858,6 +2856,16 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
         simMeshesRef.current = { pedMesh, tramMesh, elevMesh: null };
       }
+    }
+
+    // Emit 1 merged depth-only prepass draw call (replacing ~240 individual depth meshes!)
+    let mergedDepthMesh: THREE.Mesh | null = null;
+    if (batchedDepthPos.length > 0) {
+      const mergedDepthGeo = new THREE.BufferGeometry();
+      mergedDepthGeo.setAttribute('position', new THREE.Float32BufferAttribute(batchedDepthPos, 3));
+      mergedDepthMesh = new THREE.Mesh(mergedDepthGeo, depthPrepassMat);
+      mergedDepthMesh.renderOrder = 3;
+      group.add(mergedDepthMesh);
     }
 
     // Emit the 3 batched building wireframe draw calls (replacing ~500 individual LineSegments!)
@@ -2892,6 +2900,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       edgeBackDefault,
       edgeFrontSelected,
       edgeBackSelected,
+      depthPrepassMat,
+      mergedDepthMesh,
       tunnelCasingMat,
       pinCageMat,
       cutawayHlWireMat,
@@ -2948,6 +2958,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             if (
               m !== visuals.edgeFrontSelected &&
               m !== visuals.edgeBackSelected &&
+              m !== visuals.depthPrepassMat &&
               !disposedSelMats.has(m)
             ) {
               disposedSelMats.add(m);
@@ -2969,7 +2980,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     if (visuals.pinCageMat) visuals.pinCageMat.opacity = hasSel ? 0.26 : 0.65;
     if (visuals.cutawayHlWireMat) visuals.cutawayHlWireMat.opacity = hasSel ? 0.26 : 0.85;
 
-    // 3. Swap building materials & depth-prepass visibility in-place
+    // 3. Swap building materials & merged depth-prepass visibility in-place
+    if (visuals.mergedDepthMesh) {
+      visuals.mergedDepthMesh.visible = typeFilter === null;
+    }
+    const filteredDepthPos: number[] = [];
+
     for (const [id, rec] of visuals.buildingEntries.entries()) {
       const isSel = id === selectedLocationId;
       const matchesFilter = !typeFilter || rec.isArtery || rec.type === typeFilter || isSel;
@@ -2984,7 +3000,12 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         hasSel
       );
       for (const m of rec.meshes) m.material = nextMat;
-      for (const dm of rec.depthMeshes) dm.visible = isOnActiveDeck;
+
+      if (typeFilter !== null && isOnActiveDeck && !rec.isArtery) {
+        for (const { geo, pos } of rec.geometries) {
+          pushTrianglesToBatch(geo, pos, filteredDepthPos);
+        }
+      }
 
       // Crisp amber depth-cued edges for the 1 selected building (or matching filter highlight)
       if (isSel && isOnActiveDeck) {
@@ -3002,10 +3023,18 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       }
     }
 
+    if (typeFilter !== null && filteredDepthPos.length > 0) {
+      const filteredDepthGeo = new THREE.BufferGeometry();
+      filteredDepthGeo.setAttribute('position', new THREE.Float32BufferAttribute(filteredDepthPos, 3));
+      const filteredDepthMesh = new THREE.Mesh(filteredDepthGeo, visuals.depthPrepassMat);
+      filteredDepthMesh.renderOrder = 3;
+      selGroup.add(filteredDepthMesh);
+    }
+
     // 4. Update Transfer Ring docks in-place
     for (const d of visuals.dockEntries) {
       const isSel = d.id === selectedLocationId;
-      const mat = d.mesh.material as THREE.MeshStandardMaterial;
+      const mat = d.mesh.material as THREE.MeshLambertMaterial;
       mat.emissive.setHex(isSel ? visuals.highlightColor : 0x000000);
       mat.emissiveIntensity = isSel ? 0.35 : 0;
     }

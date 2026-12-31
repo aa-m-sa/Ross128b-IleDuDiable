@@ -99,34 +99,31 @@ export function buildRingSelectedInterior(params: RingSelectedInteriorParams): v
               return new THREE.Vector3(Math.cos(a) * r, y, -Math.sin(a) * r);
             };
 
-            const floorMat = new THREE.MeshStandardMaterial({
+            const floorMat = new THREE.MeshLambertMaterial({
               color: isDark ? 0x94a3b8 : 0x334155,
               transparent: true,
               opacity: isDark ? 0.28 : 0.22,
               depthWrite: false,
               side: THREE.DoubleSide,
-              roughness: 0.7,
             });
             const floorEdgeMat = new THREE.LineBasicMaterial({
               color: highlightColor,
               transparent: true,
               opacity: 0.55,
             });
-            const coreMat = new THREE.MeshStandardMaterial({
+            const coreMat = new THREE.MeshLambertMaterial({
               color: 0x38bdf8,
               emissive: 0x0284c7,
               emissiveIntensity: 0.3,
               transparent: true,
               opacity: 0.62,
-              roughness: 0.28,
             });
-            const corridorMat = new THREE.MeshStandardMaterial({
+            const corridorMat = new THREE.MeshLambertMaterial({
               color: 0x38bdf8,
               emissive: 0x0284c7,
               emissiveIntensity: 0.3,
               transparent: true,
               opacity: 0.85,
-              roughness: 0.35,
             });
 
             // Flat curved floor-ribbon path helper (replaces round pipes for interior corridors!)
@@ -234,13 +231,12 @@ export function buildRingSelectedInterior(params: RingSelectedInteriorParams): v
             const lSpan = lanes.length;
 
             // 1. Internal structural deck slabs + mid-deck sub-floors (2 x 2.25 m floors per 4.5 m deck)
-            const subFloorMat = new THREE.MeshStandardMaterial({
+            const subFloorMat = new THREE.MeshLambertMaterial({
               color: isDark ? 0x94a3b8 : 0x475569,
               transparent: true,
               opacity: isDark ? 0.18 : 0.14,
               depthWrite: false,
               side: THREE.DoubleSide,
-              roughness: 0.75,
             });
             const yTopB = RING_WIDTH / 2 - lStart * LANE_W - 0.1 + (2.5 - midLane) * laneExplodeStep;
             const yBotB = RING_WIDTH / 2 - (lEnd + 1) * LANE_W + 0.1 + (2.5 - midLane) * laneExplodeStep;
@@ -431,11 +427,10 @@ export function buildRingSelectedInterior(params: RingSelectedInteriorParams): v
                 }
               } else if (selLoc.type === 'industrial' || selLoc.type === 'utility') {
                 // Full 4.5 m plant machinery / life-support tank modules
-                const plantMat = new THREE.MeshStandardMaterial({
+                const plantMat = new THREE.MeshLambertMaterial({
                   color: isDark ? 0x64748b : 0x475569,
                   transparent: true,
                   opacity: 0.72,
-                  roughness: 0.5,
                 });
                 for (const s of secs) {
                   for (const ln of lanes) {
@@ -597,25 +592,23 @@ export function buildCutawaySelectedInterior(params: CutawaySelectedInteriorPara
                 -totalZ / 2 + (laneFloat + 0.5) * lanePitch
               );
 
-            const floorMat = new THREE.MeshStandardMaterial({
+            const floorMat = new THREE.MeshLambertMaterial({
               color: isDark ? 0x94a3b8 : 0x334155,
               transparent: true,
               opacity: isDark ? 0.28 : 0.22,
               depthWrite: false,
-              roughness: 0.7,
             });
             const floorEdgeMat = new THREE.LineBasicMaterial({
               color: highlightColor,
               transparent: true,
               opacity: 0.55,
             });
-            const coreMat = new THREE.MeshStandardMaterial({
+            const coreMat = new THREE.MeshLambertMaterial({
               color: 0x38bdf8,
               emissive: 0x0284c7,
               emissiveIntensity: 0.25,
               transparent: true,
               opacity: 0.45,
-              roughness: 0.25,
               depthWrite: false,
             });
             const coreEdgeMat = new THREE.LineBasicMaterial({
@@ -623,13 +616,12 @@ export function buildCutawaySelectedInterior(params: CutawaySelectedInteriorPara
               transparent: true,
               opacity: 0.85,
             });
-            const corridorMat = new THREE.MeshStandardMaterial({
+            const corridorMat = new THREE.MeshLambertMaterial({
               color: 0x38bdf8,
               emissive: 0x0284c7,
               emissiveIntensity: 0.25,
               transparent: true,
               opacity: 0.72,
-              roughness: 0.4,
               depthWrite: false,
             });
 
@@ -679,12 +671,11 @@ export function buildCutawaySelectedInterior(params: CutawaySelectedInteriorPara
             const spanZ = Math.max(0.2, zMax - zMin);
 
             // 1. Internal structural deck slabs + mid-deck 2.25 m sub-floors
-            const subFloorMat = new THREE.MeshStandardMaterial({
+            const subFloorMat = new THREE.MeshLambertMaterial({
               color: isDark ? 0x94a3b8 : 0x475569,
               transparent: true,
               opacity: isDark ? 0.18 : 0.14,
               depthWrite: false,
-              roughness: 0.75,
             });
             for (let di = 0; di < decks.length; di++) {
               const d = decks[di];
@@ -862,11 +853,10 @@ export function buildCutawaySelectedInterior(params: CutawaySelectedInteriorPara
                 addCutFloorLine(wFirst - 0.38, lEnd + 0.32, wLast + 0.38, lEnd + 0.32, d);
                 addCutFloorLine(midIdx, lStart - 0.32, midIdx, lEnd + 0.32, d);
               } else if (selLoc.type === 'industrial' || selLoc.type === 'utility') {
-                const plantMat = new THREE.MeshStandardMaterial({
+                const plantMat = new THREE.MeshLambertMaterial({
                   color: isDark ? 0x64748b : 0x475569,
                   transparent: true,
                   opacity: 0.72,
-                  roughness: 0.5,
                 });
                 for (const wi of visIndices) {
                   for (const ln of lanes) {

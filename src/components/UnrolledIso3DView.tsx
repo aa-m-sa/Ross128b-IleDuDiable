@@ -23,6 +23,7 @@ import {
 import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface UnrolledIso3DViewProps {
   locations: StationLocation[];
@@ -78,7 +79,8 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
   );
   const [deckGap, setDeckGap] = useState<number>(62);
   const [hoveredLocId, setHoveredLocId] = useState<string | null>(null);
-  const simLayerRef = useRef<SVGGElement | null>(null);
+  const localSvgRef = useRef<SVGSVGElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Auto-switch between Sectors 01-24 and 25-48 when the selected location or pinned sector moves halves
   useEffect(() => {
@@ -132,59 +134,30 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     originY - u * STEP_UY + v * STEP_VY - deckIdx * deckGap - zOff,
   ];
 
-  const isoSimCfgRef = useRef({ sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries });
-  isoSimCfgRef.current = { sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries };
+  const isoSimCfgRef = useRef({
+    sectorToIdx,
+    originX,
+    originY,
+    deckGap,
+    focusedDeck,
+    showArteries,
+    totalW,
+    totalH,
+  });
+  isoSimCfgRef.current = {
+    sectorToIdx,
+    originX,
+    originY,
+    deckGap,
+    focusedDeck,
+    showArteries,
+    totalW,
+    totalH,
+  };
   const renderIsoSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
 
-  // Imperative 60fps isometric SVG overlay synced with the shared station traffic simulation
+  // Imperative 60fps decoupled <canvas> isometric overlay synced with shared traffic simulation
   useEffect(() => {
-    const g = simLayerRef.current;
-    if (!g) return;
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    while (g.firstChild) g.removeChild(g.firstChild);
-
-    const simInit = trafficSim.simRef.current;
-    const pedEls: SVGCircleElement[] = simInit.pedestrians.map((p) => {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('r', p.isInterior ? '2.2' : '2.0');
-      c.setAttribute('fill', p.isInterior ? '#0284c7' : '#d97706');
-      c.setAttribute('stroke', '#ffffff');
-      c.setAttribute('stroke-width', '0.45');
-      g.appendChild(c);
-      return c;
-    });
-
-    const tramEls: SVGRectElement[] = [];
-    for (const tram of simInit.trams) {
-      const fill =
-        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
-      const stroke =
-        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
-      for (let cIdx = 0; cIdx < 2; cIdx++) {
-        const r = document.createElementNS(SVG_NS, 'rect');
-        r.setAttribute('width', tram.kind === 'secondary' ? '7' : '8');
-        r.setAttribute('height', '3.6');
-        r.setAttribute('rx', '1.1');
-        r.setAttribute('fill', fill);
-        r.setAttribute('stroke', stroke);
-        r.setAttribute('stroke-width', '0.6');
-        g.appendChild(r);
-        tramEls.push(r);
-      }
-    }
-
-    const elevEls: SVGRectElement[] = simInit.spokeElevators.map(() => {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '5.5');
-      r.setAttribute('height', '5.5');
-      r.setAttribute('rx', '1.2');
-      r.setAttribute('fill', '#38bdf8');
-      r.setAttribute('stroke', '#0369a1');
-      r.setAttribute('stroke-width', '0.8');
-      g.appendChild(r);
-      return r;
-    });
-
     const sectorToU = (secRaw: number): number | null => {
       let s = secRaw;
       if (s > SECTORS_COUNT + 0.5) s -= SECTORS_COUNT;
@@ -202,130 +175,91 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
       ];
     };
 
-    const tramTiltDeg = (-Math.atan2(STEP_UY, STEP_U) * 180) / Math.PI;
+    const tramTiltRad = -Math.atan2(STEP_UY, STEP_U);
 
-    const pedVis = new Uint8Array(pedEls.length).fill(2);
-    const pedInt = new Uint8Array(pedEls.length);
-    const pedFoc = new Uint8Array(pedEls.length).fill(2);
-    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
-    const tramVis = new Uint8Array(tramEls.length).fill(2);
-    const tramFoc = new Uint8Array(tramEls.length).fill(2);
-    const elevVis = new Uint8Array(elevEls.length).fill(2);
-
-    const renderTick = (sim: typeof simInit) => {
+    const renderTick = (sim: typeof trafficSim.simRef.current) => {
+      const canvas = simCanvasRef.current;
+      if (!canvas) return;
       const cfg = isoSimCfgRef.current;
-      for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
+      const ctx = prepareCanvasForSvg(canvas, localSvgRef.current, cfg.totalW, cfg.totalH);
+      if (!ctx) return;
+
+      // Pedestrians
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.45;
+      for (let i = 0; i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
-        const el = pedEls[i];
         const u = sectorToU(pt.sector);
-        if (u === null) {
-          if (pedVis[i] !== 0) {
-            pedVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (u === null) continue;
         const [px, py] = projectRef(u, pt.lane + 0.5, pt.deck - 1, pt.deckFrac * 4 + 1.5);
-        const onFocused = Math.round(pt.deck) === cfg.focusedDeck ? 1 : 0;
-        if (pedVis[i] !== 1) {
-          pedVis[i] = 1;
-          el.setAttribute('visibility', 'visible');
-        }
-        el.setAttribute('cx', px.toFixed(1));
-        el.setAttribute('cy', py.toFixed(1));
-        const intFlag = ped.isInterior ? 1 : 0;
-        if (pedInt[i] !== intFlag) {
-          pedInt[i] = intFlag;
-          el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-          el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
-        }
-        if (pedFoc[i] !== onFocused) {
-          pedFoc[i] = onFocused;
-          el.setAttribute('opacity', onFocused ? '0.95' : '0.24');
+        const onFocused = Math.round(pt.deck) === cfg.focusedDeck;
+        ctx.globalAlpha = onFocused ? 0.95 : 0.24;
+        ctx.fillStyle = ped.isInterior ? '#0284c7' : '#d97706';
+        ctx.beginPath();
+        ctx.arc(px, py, ped.isInterior ? 2.3 : 2.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Trams (2 coupled cars each)
+      if (cfg.showArteries) {
+        ctx.lineWidth = 0.6;
+        for (let i = 0; i < sim.trams.length; i++) {
+          const tram = sim.trams[i];
+          const onFoc = cfg.focusedDeck === tram.deck;
+          const pal = getTramPalette(tram.kind);
+          const carW = tram.kind === 'secondary' ? 7 : 8;
+          ctx.globalAlpha = onFoc ? 1 : 0.32;
+          ctx.fillStyle = pal.fill;
+          ctx.strokeStyle = pal.stroke;
+          for (const carOff of [-0.14, 0.14]) {
+            const sCar =
+              tram.minSector != null
+                ? Math.max(
+                    tram.minSector,
+                    Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir)
+                  )
+                : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
+            const u = sectorToU(sCar);
+            if (u === null) continue;
+            const [tx, ty] = projectRef(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
+            ctx.save();
+            ctx.translate(tx, ty);
+            ctx.rotate(tramTiltRad);
+            ctx.fillRect(-carW / 2, -1.8, carW, 3.6);
+            ctx.strokeRect(-carW / 2, -1.8, carW, 3.6);
+            ctx.restore();
+          }
         }
       }
 
-      let tIdx = 0;
-      for (const tram of sim.trams) {
-        const onFoc = cfg.focusedDeck === tram.deck ? 1 : 0;
-        for (const carOff of [-0.14, 0.14]) {
-          const curIdx = tIdx++;
-          const el = tramEls[curIdx];
-          if (!el) continue;
-          if (!cfg.showArteries) {
-            if (tramVis[curIdx] !== 0) {
-              tramVis[curIdx] = 0;
-              el.setAttribute('visibility', 'hidden');
-            }
-            continue;
-          }
-          const sCar =
-            tram.minSector != null
-              ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
-              : ((tram.sector + carOff * tram.dir - 1 + SECTORS_COUNT) % SECTORS_COUNT) + 1;
-          const u = sectorToU(sCar);
-          if (u === null) {
-            if (tramVis[curIdx] !== 0) {
-              tramVis[curIdx] = 0;
-              el.setAttribute('visibility', 'hidden');
-            }
-            continue;
-          }
-          const [tx, ty] = projectRef(u, tram.lane + 0.5 + tram.laneOffset, tram.deck - 1, 2.5);
-          if (tramVis[curIdx] !== 1) {
-            tramVis[curIdx] = 1;
-            el.setAttribute('visibility', 'visible');
-          }
-          if (tramFoc[curIdx] !== onFoc) {
-            tramFoc[curIdx] = onFoc;
-            el.setAttribute('opacity', onFoc ? '1' : '0.32');
-          }
-          el.setAttribute(
-            'transform',
-            `translate(${tx.toFixed(1)},${ty.toFixed(1)}) rotate(${tramTiltDeg.toFixed(1)}) translate(-4,-1.8)`
-          );
-        }
-      }
-
-      for (let i = 0; i < elevEls.length && i < sim.spokeElevators.length; i++) {
+      // Spoke Elevators
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#0369a1';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < sim.spokeElevators.length; i++) {
         const ev = sim.spokeElevators[i];
-        const el = elevEls[i];
         const sp = SPOKES.find((s) => s.angleDeg === ev.spokeAngleDeg);
-        if (!sp || ev.radialT < 0.68) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (!sp || ev.radialT < 0.68) continue;
         const idx = cfg.sectorToIdx.get(sp.progradeSector);
-        if (idx === undefined) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (idx === undefined) continue;
         const deckIdxFloat = Math.max(0, Math.min(3.5, ((1 - ev.radialT) / 0.28) * 3));
         const [ex, ey] = projectRef(idx, 2.5 + ev.sideOffset * 0.7, deckIdxFloat, 3);
-        if (elevVis[i] !== 1) {
-          elevVis[i] = 1;
-          el.setAttribute('visibility', 'visible');
-        }
-        el.setAttribute('x', (ex - 2.75).toFixed(1));
-        el.setAttribute('y', (ey - 2.75).toFixed(1));
+        ctx.fillRect(ex - 2.75, ey - 2.75, 5.5, 5.5);
+        ctx.strokeRect(ex - 2.75, ey - 2.75, 5.5, 5.5);
       }
     };
 
     renderIsoSimTickRef.current = renderTick;
     return trafficSim.subscribe(renderTick);
-  }, [trafficSim, trafficSim.version]);
+  }, [trafficSim]);
 
-  // Immediately refresh existing sim SVG nodes on deck/gap/artery toggle (zero DOM recreation!)
+  // Immediately refresh canvas on deck/gap/artery/size change (even when paused)
   useEffect(() => {
     renderIsoSimTickRef.current?.(trafficSim.simRef.current);
-  }, [sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries, trafficSim]);
+  }, [sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries, totalW, totalH, trafficSim]);
 
   const polyPts = (pts: Array<[number, number]>) =>
     pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
@@ -526,13 +460,19 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
       </div>
 
       <div className="unrolled-wrapper">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${totalW} ${totalH}`}
-          className="unrolled-svg"
-          role="img"
-          aria-label="3D Exploded Unrolled Axial Plan"
-        >
+        <div className="svg-canvas-stage unrolled-stage">
+          <svg
+            ref={(el) => {
+              localSvgRef.current = el;
+              if (svgRef) {
+                (svgRef as React.MutableRefObject<SVGSVGElement | null>).current = el;
+              }
+            }}
+            viewBox={`0 0 ${totalW} ${totalH}`}
+            className="unrolled-svg"
+            role="img"
+            aria-label="3D Exploded Unrolled Axial Plan"
+          >
           {/* Render decks bottom-up: D1 (idx 0) -> D4 (idx 3) */}
           {DECKS.map((deck) => {
             const deckIdx = deck - 1;
@@ -1061,8 +1001,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
             );
           })()}
 
-          {/* Live synchronized traffic overlay (pedestrians, trams, spoke elevators) */}
-          <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
+          {/* Live synchronized traffic now painted on decoupled <canvas> overlay */}
 
           {/* Focused-deck-only Stick-and-Balloon Short-Name Callouts (active rendered last on top) */}
           {[...focusedBalloons]
@@ -1128,7 +1067,9 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
                 </g>
               );
             })}
-        </svg>
+          </svg>
+          <canvas ref={simCanvasRef} className="sim-canvas-overlay" />
+        </div>
       </div>
     </div>
   );

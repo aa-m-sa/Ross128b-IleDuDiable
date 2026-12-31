@@ -24,6 +24,7 @@ import {
 } from '../utils/geometry';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 export interface DragSelection {
   sectorStart: number;
@@ -189,7 +190,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   const [balloonScope, setBalloonScope] = useState<'nearby' | 'all' | 'selected'>('nearby');
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = drag;
-  const simLayerRef = useRef<SVGGElement | null>(null);
+  const localSvgRef = useRef<SVGSVGElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeckRef = useRef<Deck | 'all'>(activeDeck);
   activeDeckRef.current = activeDeck;
   const showArteriesRef = useRef<boolean>(showArteries);
@@ -240,6 +242,8 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
   const totalW = MARGIN_LEFT + stripW + MARGIN_RIGHT;
   const totalH = strips[strips.length - 1].yOffset + stripH + (useBalloons ? 104 : 34);
+  const vbRef = useRef({ totalW, totalH });
+  vbRef.current = { totalW, totalH };
 
   // Precompute batched 2D connection geometry per strip (independent of activeSector/hoveredLocId/drag!)
   const connectionsByStrip = useMemo(() => {
@@ -419,54 +423,10 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     typeFilter,
   ]);
 
-  // Imperative 60fps SVG overlay synced with the shared station traffic simulation
+  // Decoupled 2D <canvas> traffic overlay (zero static SVG hatch/text re-rasterization per frame!)
   useEffect(() => {
-    const g = simLayerRef.current;
-    if (!g) return;
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    while (g.firstChild) g.removeChild(g.firstChild);
-
-    const simInit = trafficSim.simRef.current;
-    const pedEls: SVGCircleElement[] = simInit.pedestrians.map((p) => {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      c.setAttribute('r', p.isInterior ? '2.2' : '2.0');
-      c.setAttribute('fill', p.isInterior ? '#0284c7' : '#d97706');
-      c.setAttribute('stroke', '#ffffff');
-      c.setAttribute('stroke-width', '0.5');
-      g.appendChild(c);
-      return c;
-    });
-
-    const tramEls: SVGRectElement[] = [];
-    for (const tram of simInit.trams) {
-      const fill =
-        tram.kind === 'secondary' ? '#0ea5e9' : tram.kind === 'cargo' ? '#f97316' : '#ef4444';
-      const stroke =
-        tram.kind === 'secondary' ? '#0369a1' : tram.kind === 'cargo' ? '#9a3412' : '#7f1d1d';
-      for (let cIdx = 0; cIdx < 2; cIdx++) {
-        const r = document.createElementNS(SVG_NS, 'rect');
-        r.setAttribute('width', tram.kind === 'secondary' ? '7' : '8');
-        r.setAttribute('height', '3.8');
-        r.setAttribute('rx', '1.2');
-        r.setAttribute('fill', fill);
-        r.setAttribute('stroke', stroke);
-        r.setAttribute('stroke-width', '0.6');
-        g.appendChild(r);
-        tramEls.push(r);
-      }
-    }
-
-    const elevEls: SVGRectElement[] = simInit.spokeElevators.map(() => {
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('width', '5.5');
-      r.setAttribute('height', '5.5');
-      r.setAttribute('rx', '1.2');
-      r.setAttribute('fill', '#38bdf8');
-      r.setAttribute('stroke', '#0369a1');
-      r.setAttribute('stroke-width', '0.8');
-      g.appendChild(r);
-      return r;
-    });
+    const canvas = simCanvasRef.current;
+    if (!canvas) return;
 
     const mapPoint = (secRaw: number, lane: number): [number, number] | null => {
       let s = secRaw;
@@ -483,127 +443,79 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
       return null;
     };
 
-    const pedVis = new Uint8Array(pedEls.length).fill(2);
-    const pedInt = new Uint8Array(pedEls.length);
-    for (let i = 0; i < pedEls.length; i++) pedInt[i] = simInit.pedestrians[i].isInterior ? 1 : 0;
-    const tramVis = new Uint8Array(tramEls.length).fill(2);
-    const elevVis = new Uint8Array(elevEls.length).fill(2);
+    const renderTick = (sim: typeof trafficSim.simRef.current) => {
+      const { totalW: curW, totalH: curH } = vbRef.current;
+      const svgEl = svgRef?.current ?? localSvgRef.current;
+      const ctx = prepareCanvasForSvg(canvas, svgEl, curW, curH);
+      if (!ctx) return;
 
-    const renderTick = (sim: typeof simInit) => {
       const curDeck = activeDeckRef.current;
       const curShowArteries = showArteriesRef.current;
-      for (let i = 0; i < pedEls.length && i < sim.pedestrians.length; i++) {
+
+      // Pedestrians
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.5;
+      for (let i = 0; i < sim.pedestrians.length; i++) {
         const ped = sim.pedestrians[i];
         const pt = sim.getPedestrianPoint(ped);
-        const el = pedEls[i];
-        if (curDeck !== 'all' && Math.round(pt.deck) !== curDeck) {
-          if (pedVis[i] !== 0) {
-            pedVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (curDeck !== 'all' && Math.round(pt.deck) !== curDeck) continue;
         const pos = mapPoint(pt.sector, pt.lane);
-        if (!pos) {
-          if (pedVis[i] !== 0) {
-            pedVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-        } else {
-          if (pedVis[i] !== 1) {
-            pedVis[i] = 1;
-            el.setAttribute('visibility', 'visible');
-          }
-          el.setAttribute('cx', pos[0].toFixed(1));
-          el.setAttribute('cy', pos[1].toFixed(1));
-          const flag = ped.isInterior ? 1 : 0;
-          if (pedInt[i] !== flag) {
-            pedInt[i] = flag;
-            el.setAttribute('fill', ped.isInterior ? '#0284c7' : '#d97706');
-            el.setAttribute('r', ped.isInterior ? '2.3' : '2.0');
+        if (!pos) continue;
+        ctx.fillStyle = ped.isInterior ? '#0284c7' : '#d97706';
+        ctx.beginPath();
+        ctx.arc(pos[0], pos[1], ped.isInterior ? 2.3 : 2.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Trams
+      if (curShowArteries) {
+        ctx.lineWidth = 0.6;
+        for (const tram of sim.trams) {
+          if (curDeck !== 'all' && curDeck !== tram.deck) continue;
+          const pal = getTramPalette(tram.kind);
+          const w = tram.kind === 'secondary' ? 7 : 8;
+          const h = 3.8;
+          ctx.fillStyle = pal.fill;
+          ctx.strokeStyle = pal.stroke;
+          for (const carOff of [-0.14, 0.14]) {
+            const sCar =
+              tram.minSector != null
+                ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
+                : ((tram.sector + carOff * tram.dir - 1 + 48) % 48) + 1;
+            const pos = mapPoint(sCar, tram.lane + tram.laneOffset);
+            if (!pos) continue;
+            ctx.fillRect(pos[0] - w / 2, pos[1] - h / 2, w, h);
+            ctx.strokeRect(pos[0] - w / 2, pos[1] - h / 2, w, h);
           }
         }
       }
 
-      let tIdx = 0;
-      for (const tram of sim.trams) {
-        const showThisTram = curShowArteries && (curDeck === 'all' || curDeck === tram.deck);
-        for (const carOff of [-0.14, 0.14]) {
-          const curIdx = tIdx++;
-          const el = tramEls[curIdx];
-          if (!el) continue;
-          if (!showThisTram) {
-            if (tramVis[curIdx] !== 0) {
-              tramVis[curIdx] = 0;
-              el.setAttribute('visibility', 'hidden');
-            }
-            continue;
-          }
-          const sCar =
-            tram.minSector != null
-              ? Math.max(tram.minSector, Math.min(tram.maxSector ?? tram.minSector, tram.sector + carOff * tram.dir))
-              : ((tram.sector + carOff * tram.dir - 1 + 48) % 48) + 1;
-          const pos = mapPoint(sCar, tram.lane + tram.laneOffset);
-          if (!pos) {
-            if (tramVis[curIdx] !== 0) {
-              tramVis[curIdx] = 0;
-              el.setAttribute('visibility', 'hidden');
-            }
-          } else {
-            if (tramVis[curIdx] !== 1) {
-              tramVis[curIdx] = 1;
-              el.setAttribute('visibility', 'visible');
-            }
-            el.setAttribute('x', (pos[0] - 4).toFixed(1));
-            el.setAttribute('y', (pos[1] - 1.9).toFixed(1));
-          }
-        }
-      }
-
-      for (let i = 0; i < elevEls.length && i < sim.spokeElevators.length; i++) {
+      // Spoke Elevators
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#0369a1';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < sim.spokeElevators.length; i++) {
         const ev = sim.spokeElevators[i];
-        const el = elevEls[i];
         const sp = SPOKES.find((s) => s.angleDeg === ev.spokeAngleDeg);
-        if (!sp || ev.radialT < 0.7) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (!sp || ev.radialT < 0.7) continue;
         const carDeck = Math.max(1, Math.min(4, Math.round(1 + ((1 - ev.radialT) / 0.28) * 3)));
-        if (curDeck !== 'all' && carDeck !== curDeck) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-          continue;
-        }
+        if (curDeck !== 'all' && carDeck !== curDeck) continue;
         const pos = mapPoint(sp.progradeSector - 0.5, 2.5 + ev.sideOffset * 0.8);
-        if (!pos) {
-          if (elevVis[i] !== 0) {
-            elevVis[i] = 0;
-            el.setAttribute('visibility', 'hidden');
-          }
-        } else {
-          if (elevVis[i] !== 1) {
-            elevVis[i] = 1;
-            el.setAttribute('visibility', 'visible');
-          }
-          el.setAttribute('x', (pos[0] - 2.75).toFixed(1));
-          el.setAttribute('y', (pos[1] - 2.75).toFixed(1));
-        }
+        if (!pos) continue;
+        ctx.fillRect(pos[0] - 2.75, pos[1] - 2.75, 5.5, 5.5);
+        ctx.strokeRect(pos[0] - 2.75, pos[1] - 2.75, 5.5, 5.5);
       }
     };
 
     renderSimTickRef.current = renderTick;
     return trafficSim.subscribe(renderTick);
-  }, [trafficSim, trafficSim.version]);
+  }, [trafficSim, svgRef]);
 
-  // Immediately refresh existing sim SVG nodes on deck/layout/artery toggle (zero DOM recreation!)
+  // Immediately refresh canvas overlay on deck/layout/artery toggle
   useEffect(() => {
     renderSimTickRef.current?.(trafficSim.simRef.current);
-  }, [strips, cellW, activeDeck, showArteries, trafficSim]);
+  }, [strips, cellW, totalW, totalH, activeDeck, showArteries, trafficSim]);
 
   const getCellFromMouseEvent = (
     e: React.MouseEvent<SVGSVGElement>
@@ -767,14 +679,20 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
           </div>
         </div>
       )}
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${totalW} ${totalH}`}
-        className="unrolled-svg"
-        role="img"
-        aria-label="Unrolled Ring Habitat Plan"
-        onMouseMove={handleSvgMouseMove}
-      >
+      <div className="svg-canvas-stage unrolled-stage">
+        <svg
+          ref={(node) => {
+            localSvgRef.current = node;
+            if (svgRef && 'current' in svgRef) {
+              (svgRef as React.MutableRefObject<SVGSVGElement | null>).current = node;
+            }
+          }}
+          viewBox={`0 0 ${totalW} ${totalH}`}
+          className="unrolled-svg"
+          role="img"
+          aria-label="Unrolled Ring Habitat Plan"
+          onMouseMove={handleSvgMouseMove}
+        >
         {renderHatchDefs()}
 
         {strips.map((strip) => {
@@ -1687,8 +1605,9 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
             </g>
           );
         })}
-        <g ref={simLayerRef} className="svg-sim-layer" pointerEvents="none" />
-      </svg>
+        </svg>
+        <canvas ref={simCanvasRef} className="sim-canvas-overlay" />
+      </div>
     </div>
   );
 };
