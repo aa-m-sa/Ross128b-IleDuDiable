@@ -21,7 +21,9 @@ export function prepareCanvasForSvg(
   canvas: HTMLCanvasElement,
   svg: SVGSVGElement | null,
   vbW: number,
-  vbH: number
+  vbH: number,
+  vbX = 0,
+  vbY = 0
 ): CanvasRenderingContext2D | null {
   const rect = svg ? svg.getBoundingClientRect() : canvas.getBoundingClientRect();
   const cssW = Math.max(1, rect.width);
@@ -44,7 +46,14 @@ export function prepareCanvasForSvg(
   const scale = Math.min(cssW / vbW, cssH / vbH);
   const offX = (cssW - vbW * scale) / 2;
   const offY = (cssH - vbH * scale) / 2;
-  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, offX * dpr, offY * dpr);
+  ctx.setTransform(
+    scale * dpr,
+    0,
+    0,
+    scale * dpr,
+    (offX - vbX * scale) * dpr,
+    (offY - vbY * scale) * dpr
+  );
   return ctx;
 }
 

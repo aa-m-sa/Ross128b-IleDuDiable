@@ -24,6 +24,7 @@ import {
 } from '../utils/geometry';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { useSvgPanZoom } from '../hooks/useSvgPanZoom';
 import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 export interface DragSelection {
@@ -242,8 +243,9 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
   const totalW = MARGIN_LEFT + stripW + MARGIN_RIGHT;
   const totalH = strips[strips.length - 1].yOffset + stripH + (useBalloons ? 104 : 34);
-  const vbRef = useRef({ totalW, totalH });
-  vbRef.current = { totalW, totalH };
+  const panZoom = useSvgPanZoom(totalW, totalH, localSvgRef);
+  const vbRef = useRef(panZoom.vb);
+  vbRef.current = panZoom.vb;
 
   // Precompute batched 2D connection geometry per strip (independent of activeSector/hoveredLocId/drag!)
   const connectionsByStrip = useMemo(() => {
@@ -444,9 +446,9 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     };
 
     const renderTick = (sim: typeof trafficSim.simRef.current) => {
-      const { totalW: curW, totalH: curH } = vbRef.current;
+      const { x: curX, y: curY, w: curW, h: curH } = vbRef.current;
       const svgEl = svgRef?.current ?? localSvgRef.current;
-      const ctx = prepareCanvasForSvg(canvas, svgEl, curW, curH);
+      const ctx = prepareCanvasForSvg(canvas, svgEl, curW, curH, curX, curY);
       if (!ctx) return;
 
       const curDeck = activeDeckRef.current;
@@ -512,10 +514,10 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     return trafficSim.subscribe(renderTick);
   }, [trafficSim, svgRef]);
 
-  // Immediately refresh canvas overlay on deck/layout/artery toggle
+  // Immediately refresh canvas overlay on deck/layout/artery/zoom toggle
   useEffect(() => {
     renderSimTickRef.current?.(trafficSim.simRef.current);
-  }, [strips, cellW, totalW, totalH, activeDeck, showArteries, trafficSim]);
+  }, [strips, cellW, panZoom.vbString, activeDeck, showArteries, trafficSim]);
 
   const getCellFromMouseEvent = (
     e: React.MouseEvent<SVGSVGElement>
@@ -643,43 +645,67 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
 
   return (
     <div
+      ref={panZoom.stageRef}
       className="unrolled-wrapper"
+      onMouseDown={panZoom.onPanMouseDown}
       onMouseUp={finishDrag}
       onMouseLeave={() => {
         onHoverSector(null);
       }}
     >
-      {useBalloons && (
-        <div className="unrolled-balloon-bar">
-          <span className="axial-scope-label">
-            Balloons (S{String(pinnedSector).padStart(2, '0')}):
-          </span>
-          <div className="segmented" title="Control which 2D callout balloons are shown">
-            <button
-              type="button"
-              className={balloonScope === 'nearby' ? 'active' : ''}
-              onClick={() => setBalloonScope('nearby')}
-            >
-              ±3 Sec
-            </button>
-            <button
-              type="button"
-              className={balloonScope === 'selected' ? 'active' : ''}
-              onClick={() => setBalloonScope('selected')}
-            >
-              Selected
-            </button>
-            <button
-              type="button"
-              className={balloonScope === 'all' ? 'active' : ''}
-              onClick={() => setBalloonScope('all')}
-            >
-              All
-            </button>
-          </div>
+      <div className="unrolled-balloon-bar">
+        {useBalloons && (
+          <>
+            <span className="axial-scope-label">
+              Balloons (S{String(pinnedSector).padStart(2, '0')}):
+            </span>
+            <div className="segmented" title="Control which 2D callout balloons are shown">
+              <button
+                type="button"
+                className={balloonScope === 'nearby' ? 'active' : ''}
+                onClick={() => setBalloonScope('nearby')}
+              >
+                ±3 Sec
+              </button>
+              <button
+                type="button"
+                className={balloonScope === 'selected' ? 'active' : ''}
+                onClick={() => setBalloonScope('selected')}
+              >
+                Selected
+              </button>
+              <button
+                type="button"
+                className={balloonScope === 'all' ? 'active' : ''}
+                onClick={() => setBalloonScope('all')}
+              >
+                All
+              </button>
+            </div>
+          </>
+        )}
+        <div
+          className="segmented zoom-controls"
+          title="Mouse wheel to zoom · Middle-drag (or Alt+drag) to pan"
+        >
+          <button type="button" onClick={panZoom.zoomOut} disabled={panZoom.zoom <= 1.01} aria-label="Zoom out">
+            −
+          </button>
+          <button
+            type="button"
+            onClick={panZoom.reset}
+            disabled={panZoom.zoom <= 1.01}
+            className="zoom-readout"
+            title="Reset zoom to 100%"
+          >
+            {Math.round(panZoom.zoom * 100)}%
+          </button>
+          <button type="button" onClick={panZoom.zoomIn} disabled={panZoom.zoom >= 5.99} aria-label="Zoom in">
+            +
+          </button>
         </div>
-      )}
-      <div className="svg-canvas-stage unrolled-stage">
+      </div>
+      <div className={`svg-canvas-stage unrolled-stage ${panZoom.isPanning ? 'is-panning' : ''}`}>
         <svg
           ref={(node) => {
             localSvgRef.current = node;
@@ -687,7 +713,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
               (svgRef as React.MutableRefObject<SVGSVGElement | null>).current = node;
             }
           }}
-          viewBox={`0 0 ${totalW} ${totalH}`}
+          viewBox={panZoom.vbString}
           className="unrolled-svg"
           role="img"
           aria-label="Unrolled Ring Habitat Plan"

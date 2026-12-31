@@ -499,6 +499,28 @@ textarea {
 
 .unrolled-stage {
   width: 100%;
+  overscroll-behavior: contain;
+}
+
+.svg-canvas-stage.is-panning,
+.svg-canvas-stage.is-panning * {
+  cursor: grabbing !important;
+}
+
+.zoom-controls button {
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.zoom-controls .zoom-readout {
+  min-width: 44px;
+  justify-content: center;
+}
+
+.zoom-controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .axial-stage {

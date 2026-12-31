@@ -23,6 +23,7 @@ import {
 import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
+import { useSvgPanZoom } from '../hooks/useSvgPanZoom';
 import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface UnrolledIso3DViewProps {
@@ -124,6 +125,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
   const singleDeckH = numSectors * STEP_UY + LANES.length * STEP_VY;
   const totalW = marginLeft + stripScreenW + marginRight;
   const totalH = marginTop + singleDeckH + 3 * deckGap + marginBottom;
+  const panZoom = useSvgPanZoom(totalW, totalH, localSvgRef);
 
   // Base origin for Deck 1 (u=0, v=0)
   const originX = marginLeft;
@@ -141,8 +143,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     deckGap,
     focusedDeck,
     showArteries,
-    totalW,
-    totalH,
+    vb: panZoom.vb,
   });
   isoSimCfgRef.current = {
     sectorToIdx,
@@ -151,8 +152,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     deckGap,
     focusedDeck,
     showArteries,
-    totalW,
-    totalH,
+    vb: panZoom.vb,
   };
   const renderIsoSimTickRef = useRef<((sim: typeof trafficSim.simRef.current) => void) | null>(null);
 
@@ -181,7 +181,14 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
       const canvas = simCanvasRef.current;
       if (!canvas) return;
       const cfg = isoSimCfgRef.current;
-      const ctx = prepareCanvasForSvg(canvas, localSvgRef.current, cfg.totalW, cfg.totalH);
+      const ctx = prepareCanvasForSvg(
+        canvas,
+        localSvgRef.current,
+        cfg.vb.w,
+        cfg.vb.h,
+        cfg.vb.x,
+        cfg.vb.y
+      );
       if (!ctx) return;
 
       // Pedestrians
@@ -256,10 +263,10 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     return trafficSim.subscribe(renderTick);
   }, [trafficSim]);
 
-  // Immediately refresh canvas on deck/gap/artery/size change (even when paused)
+  // Immediately refresh canvas on deck/gap/artery/zoom change (even when paused)
   useEffect(() => {
     renderIsoSimTickRef.current?.(trafficSim.simRef.current);
-  }, [sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries, totalW, totalH, trafficSim]);
+  }, [sectorToIdx, originX, originY, deckGap, focusedDeck, showArteries, panZoom.vbString, trafficSim]);
 
   const polyPts = (pts: Array<[number, number]>) =>
     pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
@@ -454,13 +461,38 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
           />
         </label>
 
+        <div
+          className="segmented zoom-controls"
+          title="Mouse wheel to zoom · Middle-drag (or Alt+drag) to pan"
+        >
+          <button type="button" onClick={panZoom.zoomOut} disabled={panZoom.zoom <= 1.01} aria-label="Zoom out">
+            −
+          </button>
+          <button
+            type="button"
+            onClick={panZoom.reset}
+            disabled={panZoom.zoom <= 1.01}
+            className="zoom-readout"
+            title="Reset zoom to 100%"
+          >
+            {Math.round(panZoom.zoom * 100)}%
+          </button>
+          <button type="button" onClick={panZoom.zoomIn} disabled={panZoom.zoom >= 5.99} aria-label="Zoom in">
+            +
+          </button>
+        </div>
+
         <span className="drag-hint">
-          Use top Deck bar or click any D1–D4 tab on the left to focus a deck
+          Wheel to zoom · Middle-drag to pan · Click D1–D4 tab to focus
         </span>
       </div>
 
-      <div className="unrolled-wrapper">
-        <div className="svg-canvas-stage unrolled-stage">
+      <div
+        ref={panZoom.stageRef}
+        className="unrolled-wrapper"
+        onMouseDown={panZoom.onPanMouseDown}
+      >
+        <div className={`svg-canvas-stage unrolled-stage ${panZoom.isPanning ? 'is-panning' : ''}`}>
           <svg
             ref={(el) => {
               localSvgRef.current = el;
@@ -468,7 +500,7 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
                 (svgRef as React.MutableRefObject<SVGSVGElement | null>).current = el;
               }
             }}
-            viewBox={`0 0 ${totalW} ${totalH}`}
+            viewBox={panZoom.vbString}
             className="unrolled-svg"
             role="img"
             aria-label="3D Exploded Unrolled Axial Plan"
