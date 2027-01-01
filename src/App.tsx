@@ -4,6 +4,7 @@ import { CrossSectionView } from './components/CrossSectionView';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LocationIndexSidebar } from './components/LocationIndexSidebar';
 import { LocationsTable } from './components/LocationsTable';
+import { Orbit3DView } from './components/Orbit3DView';
 import { Ortho3DView } from './components/Ortho3DView';
 import { TopBar } from './components/TopBar';
 import { UnrolledIso3DView } from './components/UnrolledIso3DView';
@@ -28,8 +29,9 @@ import { downloadLocationsCsv, exportPngPlate, exportSvgPlate } from './utils/ex
 import { detectOverlaps, locationCoversDeck } from './utils/geometry';
 import { computeConnectivityAudit, planWalkingConnections } from './utils/connections';
 import { computeStationMetrics } from './utils/stationMetrics';
+import type { SharedCameraView } from './utils/cameraSync';
 
-type WorkspaceTab = 'hybrid' | 'ortho3d' | 'table';
+type WorkspaceTab = 'hybrid' | 'ortho3d' | 'orbit3d' | 'table';
 
 export const App: React.FC = () => {
   const store = useLocationsStore();
@@ -58,6 +60,7 @@ export const App: React.FC = () => {
   const [hoveredSector, setHoveredSector] = useState<number | null>(null);
 
   const unrolledSvgRef = useRef<SVGSVGElement>(null);
+  const sharedCameraRef = useRef<SharedCameraView | null>(null);
 
   const isReadOnly = useMemo(() => {
     if (!import.meta.env.DEV) return true;
@@ -401,6 +404,14 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
+                className={tab === 'orbit3d' ? 'active' : ''}
+                onClick={() => setTab('orbit3d')}
+                title="Dedicated low-poly PBR exterior orbit showcase of Rev. 4 Île du Diable over Ross 128 b"
+              >
+                Orbit 3D (Exterior)
+              </button>
+              <button
+                type="button"
                 className={tab === 'table' ? 'active' : ''}
                 onClick={() => setTab('table')}
               >
@@ -658,6 +669,7 @@ export const App: React.FC = () => {
                     selectedLocationId={selectedLocationId}
                     typeFilter={typeFilter}
                     theme={theme}
+                    sharedCameraRef={sharedCameraRef}
                     onSelectLocation={handleToggleSelectLocation}
                     onPinSector={setPinnedSector}
                   />
@@ -726,6 +738,7 @@ export const App: React.FC = () => {
                   selectedLocationId={selectedLocationId}
                   typeFilter={typeFilter}
                   theme={theme}
+                  sharedCameraRef={sharedCameraRef}
                   onSelectLocation={handleToggleSelectLocation}
                   onPinSector={setPinnedSector}
                 />
@@ -746,6 +759,22 @@ export const App: React.FC = () => {
                 />
               </section>
             </div>
+          )}
+
+          {tab === 'orbit3d' && (
+            <section className="card card-orbit-full">
+              <div className="card-header">
+                <h3>Orbit 3D Exterior — Île du Diable over Ross 128 b (Rev. 4 Synthesis)</h3>
+                <span className="mono-badge">
+                  Drag to orbit · Scroll to zoom · Right-drag to pan
+                </span>
+              </div>
+              <Orbit3DView
+                locations={store.locations}
+                trafficSim={trafficSim}
+                sharedCameraRef={sharedCameraRef}
+              />
+            </section>
           )}
 
           {tab === 'table' && (

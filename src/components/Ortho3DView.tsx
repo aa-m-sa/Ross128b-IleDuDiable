@@ -29,6 +29,11 @@ import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
 import {
+  orthoToSharedView,
+  sharedViewToOrtho,
+  type SharedCameraView,
+} from '../utils/cameraSync';
+import {
   buildCutawaySelectedInterior,
   buildRingSelectedInterior,
 } from '../utils/ortho3dSelection';
@@ -51,6 +56,7 @@ interface Ortho3DViewProps {
   selectedLocationId: string | null;
   typeFilter?: LocationType | null;
   theme: 'blueprint' | 'dark';
+  sharedCameraRef?: React.MutableRefObject<SharedCameraView | null>;
   onSelectLocation: (id: string | null) => void;
   onPinSector: (sector: number) => void;
 }
@@ -244,6 +250,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   selectedLocationId,
   typeFilter = null,
   theme,
+  sharedCameraRef,
   onSelectLocation,
   onPinSector,
 }) => {
@@ -482,6 +489,14 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     controls.addEventListener('change', () => {
       needsRenderRef.current = true;
       overlayDirtyRef.current = true;
+      if (sharedCameraRef && modeRef.current === 'ring') {
+        sharedCameraRef.current = orthoToSharedView(
+          camera.position,
+          controls.target,
+          camera.zoom,
+          camera.up
+        );
+      }
     });
     controlsRef.current = controls;
 
@@ -983,12 +998,30 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const prevTargetYRef = useRef<number>(camTargetY);
 
   // Camera presets (runs on initial mount and when the user clicks Iso / Top / Side / Station — NOT on mode switch)
+  // Camera presets (skip default reset on initial mount if restoring from sharedCameraRef)
+  const restoredFromSharedRef = useRef(false);
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrls = controlsRef.current;
     if (!cam || !ctrls) return;
 
     const curMode = modeRef.current;
+    if (presetTick.n === 0 && !restoredFromSharedRef.current && sharedCameraRef?.current && curMode === 'ring') {
+      restoredFromSharedRef.current = true;
+      const mapped = sharedViewToOrtho(sharedCameraRef.current);
+      cam.position.set(...mapped.position);
+      cam.up.set(...mapped.up);
+      cam.zoom = mapped.zoom;
+      cam.updateProjectionMatrix();
+      ctrls.target.set(...mapped.target);
+      prevTargetYRef.current = mapped.target[1];
+      setCamTargetY(mapped.target[1]);
+      ctrls.update();
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
+      return;
+    }
+
     const targetY = curMode === 'ring' ? camTargetY : 2.0;
     const dist = curMode === 'ring' ? 52 : 36;
     prevTargetYRef.current = camTargetY;
