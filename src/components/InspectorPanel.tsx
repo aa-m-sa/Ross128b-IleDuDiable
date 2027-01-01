@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { AlertTriangle, GitBranch, MapPin, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, GitBranch, MapPin, Maximize2, Plus, Trash2, X } from 'lucide-react';
 import {
   DECKS,
   LANES,
@@ -49,6 +49,18 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
   onSelectLocation,
   readOnly = false,
 }) => {
+  const [plateOpen, setPlateOpen] = useState(false);
+  const matteUrl = `${import.meta.env.BASE_URL}media/ile_du_diable_matte.webp`;
+
+  useEffect(() => {
+    if (!plateOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlateOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [plateOpen]);
+
   const relevantWarnings = useMemo(
     () => (location ? warnings.filter((w) => w.locationIds.includes(location.id)) : warnings),
     [location, warnings]
@@ -94,6 +106,23 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
 
       {!location ? (
         <div className="inspector-empty">
+          <button
+            type="button"
+            className="station-plate-card"
+            onClick={() => setPlateOpen(true)}
+            title="Click to enlarge station exterior illustration"
+          >
+            <img
+              src={matteUrl}
+              alt="Île du Diable orbital ring station over Ross 128 b"
+              loading="lazy"
+              decoding="async"
+            />
+            <span className="station-plate-caption">
+              <span>Île du Diable · Ross 128 b</span>
+              <Maximize2 size={12} />
+            </span>
+          </button>
           {readOnly ? (
             <>
               <p>Click any block, marker, artery, or shuttle dock on the 2D or 3D maps to inspect its details and walking connections.</p>
@@ -560,6 +589,33 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+      {plateOpen && (
+        <div
+          className="plate-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Île du Diable Exterior Matte Painting"
+          onClick={() => setPlateOpen(false)}
+        >
+          <div className="plate-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="plate-lightbox-close"
+              onClick={() => setPlateOpen(false)}
+              aria-label="Close illustration"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={matteUrl}
+              alt="Île du Diable orbital ring station over Ross 128 b"
+            />
+            <div className="plate-lightbox-caption">
+              Île du Diable — Ross 128 b Orbital Station (447.1 m Ring Habitat, Transfer Hub, Reactor Boom &amp; Radiator Wings)
+            </div>
+          </div>
         </div>
       )}
     </aside>

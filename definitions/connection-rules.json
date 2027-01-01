@@ -10,7 +10,8 @@
       "hospitality",
       "education",
       "athletics",
-      "medical"
+      "medical",
+      "utility"
     ],
     "commercial": [
       "commercial",
@@ -51,11 +52,13 @@
     "emergency": [
       "emergency",
       "medical",
-      "security"
+      "security",
+      "utility"
     ],
     "security": [
       "security",
-      "emergency"
+      "emergency",
+      "utility"
     ],
     "diplomatic": [],
     "industrial": [
@@ -64,7 +67,10 @@
     ],
     "utility": [
       "utility",
-      "industrial"
+      "industrial",
+      "emergency",
+      "security",
+      "building"
     ]
   }
 }

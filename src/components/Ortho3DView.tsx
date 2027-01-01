@@ -32,6 +32,11 @@ import {
   buildCutawaySelectedInterior,
   buildRingSelectedInterior,
 } from '../utils/ortho3dSelection';
+import {
+  buildExternalStationWireframe,
+  buildSpokeDIndustrialWireframe,
+  type ExternalStationMarker,
+} from '../utils/ortho3dExternalStation';
 
 interface Ortho3DViewProps {
   locations: StationLocation[];
@@ -65,7 +70,8 @@ interface LabelAnchor3D {
 interface RimMarker3D {
   id: string;
   text: string;
-  kind: 'sector' | 'spoke' | 'side';
+  kind: 'sector' | 'spoke' | 'side' | 'external';
+  space?: 'ring' | 'external';
   localPos: THREE.Vector3;
 }
 
@@ -101,6 +107,10 @@ function layoutOverlayColumnY(ys: number[], minY: number, maxY: number): number[
 
 type Mode3D = 'ring' | 'cutaway';
 type BalloonScope3D = 'nearby' | 'all' | 'selected';
+type RotationFrame3D = 'free' | 'ring';
+
+// True angular velocity for 2.0 RPM spin (rad/s; 1 full revolution = 30 s at 1x speed)
+const OMEGA_2RPM = (2 * Math.PI * STATION_SPECS.rpm) / 60;
 
 function sectorRingDistance(a: number, b: number): number {
   const diff = Math.abs(a - b) % SECTORS_COUNT;
@@ -254,12 +264,20 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const deferredExplodeSectors = useDeferredValue(explodeSectors);
   const [followActiveSector, setFollowActiveSector] = useState<boolean>(true);
   const [manualSpinSector, setManualSpinSector] = useState<number>(1);
+  const [showExternal, setShowExternal] = useState<boolean>(true);
+  const [rotationFrame, setRotationFrame] = useState<RotationFrame3D>(() =>
+    selectedLocationId ? 'ring' : 'free'
+  );
+  const [rotateRing, setRotateRing] = useState<boolean>(true);
   const [camTargetY, setCamTargetY] = useState<number>(-RING_R_OUTER + 2.2); // default: bottom habited ring floor
   const [balloonScope, setBalloonScope] = useState<BalloonScope3D>('nearby');
   const [hoveredBalloonId, setHoveredBalloonId] = useState<string | null>(null);
   const [overlayItems, setOverlayItems] = useState<LabelAnchor3D[]>([]);
   const [rimMarkers, setRimMarkers] = useState<RimMarker3D[]>([]);
-  const [presetTick, setPresetTick] = useState<{ preset: 'iso' | 'top' | 'side'; n: number }>({
+  const [presetTick, setPresetTick] = useState<{
+    preset: 'iso' | 'top' | 'side' | 'station';
+    n: number;
+  }>({
     preset: 'iso',
     n: 0,
   });
@@ -272,6 +290,23 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<TrackballControls | null>(null);
   const contentGroupRef = useRef<THREE.Group | null>(null);
+  const externalGroupRef = useRef<THREE.Group | null>(null);
+  const rotatingExtGroupRef = useRef<THREE.Group | null>(null);
+  const externalMarkersRef = useRef<ExternalStationMarker[]>([]);
+  const showExternalRef = useRef<boolean>(showExternal);
+  showExternalRef.current = showExternal;
+  const rotationFrameRef = useRef<RotationFrame3D>(rotationFrame);
+  rotationFrameRef.current = rotationFrame;
+  const rotateRingRef = useRef<boolean>(rotateRing);
+  rotateRingRef.current = rotateRing;
+  const simSpeedRef = useRef<number>(trafficSim.speed);
+  simSpeedRef.current = trafficSim.speed;
+  const ringSpinAngleRef = useRef<number>(
+    (spinSector - 0.5) * ((2 * Math.PI) / SECTORS_COUNT)
+  );
+  const extSpinAngleRef = useRef<number>(0);
+  const prevSpinSectorRef = useRef<number>(spinSector);
+  const prevSelectedForFrameRef = useRef<string | null>(selectedLocationId);
   const clickableMeshesRef = useRef<THREE.Object3D[]>([]);
   const glowTexRef = useRef<THREE.CanvasTexture | null>(null);
   const labelAnchorsRef = useRef<LabelAnchor3D[]>([]);
@@ -426,8 +461,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       (frustum * aspect) / 2,
       frustum / 2,
       -frustum / 2,
-      -200,
-      400
+      -600,
+      1000
     );
     camera.position.set(42, 34, 42);
     camera.lookAt(0, 0, 0);
@@ -466,6 +501,14 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const contentGroup = new THREE.Group();
     scene.add(contentGroup);
     contentGroupRef.current = contentGroup;
+
+    // Stationary despun external station group (boom, radiators, industrial bay, reactor, stellar dock)
+    // Uses XYZ order so rotation.y spins cleanly around the station's own axial spin axis in Ring-locked mode
+    const externalGroup = new THREE.Group();
+    externalGroup.rotation.order = 'XYZ';
+    externalGroup.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+    scene.add(externalGroup);
+    externalGroupRef.current = externalGroup;
 
     // Raycasting on click (ignore orbit drags)
     const raycaster = new THREE.Raycaster();
@@ -534,7 +577,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             ? STATION_SPECS.ringDiameterM / 2 / RING_R_OUTER
             : STATION_SPECS.sectorArcM / 2.6;
         const pxPerMeter = pxPerWorldUnit / metersPerUnit;
-        const niceSteps = [10, 20, 50, 100, 200, 250, 500, 1000];
+        const niceSteps = [10, 20, 50, 100, 200, 250, 500, 1000, 2000];
         let chosen = niceSteps[0];
         for (const step of niceSteps) {
           if (step * pxPerMeter >= 52 && step * pxPerMeter <= 135) {
@@ -552,20 +595,32 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const grp = contentGroupRef.current;
       if (!svg || !grp) return;
 
-      // Skip all SVG overlay math & DOM writes when camera, wheel rotation, size, and scope are unchanged
-      const sig = `${w}x${h}|${camera.zoom.toFixed(4)}|${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)}|${camera.quaternion.x.toFixed(4)},${camera.quaternion.y.toFixed(4)},${camera.quaternion.z.toFixed(4)},${camera.quaternion.w.toFixed(4)}|${grp.rotation.y.toFixed(4)}|${balloonScopeRef.current}|${spinSectorRef.current}|${selectedIdRef.current ?? ''}|${labelModeRef.current}`;
+      // Skip all SVG overlay math & DOM writes when camera, wheel/axis rotation, size, and scope are unchanged
+      const extGrp = externalGroupRef.current;
+      const sig = `${w}x${h}|${camera.zoom.toFixed(4)}|${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)}|${camera.quaternion.x.toFixed(4)},${camera.quaternion.y.toFixed(4)},${camera.quaternion.z.toFixed(4)},${camera.quaternion.w.toFixed(4)}|${grp.rotation.y.toFixed(4)}|${extGrp ? extGrp.rotation.y.toFixed(4) : '0'}|${balloonScopeRef.current}|${spinSectorRef.current}|${selectedIdRef.current ?? ''}|${labelModeRef.current}|${showExternalRef.current ? 1 : 0}`;
       if (!overlayDirtyRef.current && sig === lastOverlaySigRef.current) return;
       lastOverlaySigRef.current = sig;
       overlayDirtyRef.current = false;
 
       grp.updateMatrixWorld(true);
+      if (extGrp) extGrp.updateMatrixWorld(true);
 
-      // Update minimal 3D rim orientation markers using cached DOM refs (0 querySelector calls)
+      // Update minimal 3D rim & external orientation markers using cached DOM refs (0 querySelector calls)
       const rimNodes = rimNodesRef.current;
       for (const rm of rimMarkersRef.current) {
         const el = rimNodes.get(rm.id);
         if (!el) continue;
-        tmpVec.copy(rm.localPos).applyMatrix4(grp.matrixWorld).project(camera);
+        if (rm.kind === 'external') {
+          if (!showExternalRef.current || modeRef.current !== 'ring') {
+            if (el.style.display !== 'none') el.style.display = 'none';
+            continue;
+          }
+          const matWorld =
+            rm.space === 'external' ? extGrp?.matrixWorld ?? grp.matrixWorld : grp.matrixWorld;
+          tmpVec.copy(rm.localPos).applyMatrix4(matWorld).project(camera);
+        } else {
+          tmpVec.copy(rm.localPos).applyMatrix4(grp.matrixWorld).project(camera);
+        }
         const rx = (tmpVec.x * 0.5 + 0.5) * w;
         const ry = (-tmpVec.y * 0.5 + 0.5) * h;
         if (rx < -24 || rx > w + 24 || ry < -16 || ry > h + 16) {
@@ -867,12 +922,39 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       }
     };
 
+    let lastFrameMs = performance.now();
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
+      lastFrameMs = now;
+
       controls.update();
       if (!simRunningRef.current && !needsRenderRef.current && !overlayDirtyRef.current) {
         return;
       }
+
+      // Live 2.0 RPM station rotation (Free = ring rotates prograde around fixed axis;
+      // Ring = camera stays aligned to ring while despun external axis counter-rotates)
+      if (modeRef.current === 'ring' && simRunningRef.current && rotateRingRef.current) {
+        const dTheta = OMEGA_2RPM * dt * simSpeedRef.current;
+        const grp = contentGroupRef.current;
+        const extGrp = externalGroupRef.current;
+        if (rotationFrameRef.current === 'free') {
+          ringSpinAngleRef.current -= dTheta;
+          if (grp) {
+            grp.rotation.order = 'XYZ';
+            grp.rotation.set(Math.PI + Math.PI / 2, ringSpinAngleRef.current, 0);
+          }
+        } else {
+          extSpinAngleRef.current += dTheta;
+          if (extGrp) {
+            extGrp.rotation.order = 'XYZ';
+            extGrp.rotation.set(Math.PI + Math.PI / 2, extSpinAngleRef.current, 0);
+          }
+        }
+      }
+
       if (simRunningRef.current || needsRenderRef.current) {
         updateSimMeshes();
         renderer.render(scene, camera);
@@ -897,7 +979,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     };
   }, []);
 
-  // Camera presets (runs on initial mount and when the user clicks Iso / Top / Side — NOT on mode switch)
+  // Track previous camTargetY so Elev slider shifts vertically without double-shifting on preset clicks
+  const prevTargetYRef = useRef<number>(camTargetY);
+
+  // Camera presets (runs on initial mount and when the user clicks Iso / Top / Side / Station — NOT on mode switch)
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrls = controlsRef.current;
@@ -906,8 +991,30 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const curMode = modeRef.current;
     const targetY = curMode === 'ring' ? camTargetY : 2.0;
     const dist = curMode === 'ring' ? 52 : 36;
+    prevTargetYRef.current = camTargetY;
     cam.up.set(0, 1, 0);
-    if (presetTick.preset === 'iso') {
+    if (presetTick.preset === 'station' && curMode === 'ring') {
+      // Align external station upright (single-plane radiator fin vertical like R128-ST-004) on Station preset
+      if (rotationFrameRef.current === 'free' && externalGroupRef.current) {
+        extSpinAngleRef.current = 0;
+        externalGroupRef.current.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+      }
+      // Full-station overview framing Rev. 4 (Reactor Core z=+100 through Loop 1/2 Mast z=-85, 840 m fin span)
+      const midZ = 7.5;
+      cam.position.set(178, 28, midZ + 52);
+      cam.zoom = 0.4;
+      cam.updateProjectionMatrix();
+      ctrls.target.set(0, 0, midZ);
+      ctrls.update();
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
+      return;
+    } else if (presetTick.preset === 'side' && curMode === 'ring' && rotationFrameRef.current === 'free') {
+      if (externalGroupRef.current) {
+        extSpinAngleRef.current = 0;
+        externalGroupRef.current.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+      }
+    } else if (presetTick.preset === 'iso') {
       cam.position.set(dist * 0.72, targetY + dist * 0.34, dist * 0.72);
     } else if (presetTick.preset === 'top') {
       // In ring mode, look straight at the wheel face (+Z); in cutaway, look down (+Y)
@@ -939,11 +1046,19 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     const pinSec = pinnedSectorRef.current;
     const spSec = spinSectorRef.current;
 
-    // Orthonormal local frame at pinnedSector in Full Ring world space:
+    // Orthonormal local frame at pinnedSector in Full Ring world space (using live ring spin angle):
     // T = +sector (prograde -> Cutaway +X), U = D1->D4 (up -> Cutaway +Y), B = Stellar->Boom (-> Cutaway +Z)
     const a = Math.PI / 2 - (pinSec - 0.5) * sectorRad;
+    if (prevSpinSectorRef.current !== spSec) {
+      prevSpinSectorRef.current = spSec;
+      ringSpinAngleRef.current = (spSec - 0.5) * sectorRad;
+    }
+    const liveWheelSpin =
+      mode === 'cutaway' && contentGroupRef.current
+        ? contentGroupRef.current.rotation.y
+        : ringSpinAngleRef.current;
     const wheelQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(Math.PI + Math.PI / 2, (spSec - 0.5) * sectorRad, 0, 'XYZ')
+      new THREE.Euler(Math.PI + Math.PI / 2, liveWheelSpin, 0, 'XYZ')
     );
     const T_world = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).applyQuaternion(wheelQuat).normalize();
     const U_world = new THREE.Vector3(-Math.cos(a), 0, Math.sin(a)).applyQuaternion(wheelQuat).normalize();
@@ -995,7 +1110,6 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   }, [mode, camTargetY]);
 
   // Smoothly shift camera target vertically when adjusting Elevation (without resetting zoom/angle)
-  const prevTargetYRef = useRef<number>(camTargetY);
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrls = controlsRef.current;
@@ -1049,15 +1163,32 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     needsRenderRef.current = true;
   }, [overlayItems, rimMarkers, labelMode, selectedLocationId, hoveredBalloonId, balloonScope]);
 
+  // Auto-switch rotation reference frame on initial selection / deselection:
+  // - Nothing selected -> 'free' (ring rotates around stationary central axis)
+  // - Building first selected -> 'ring' (camera locked to ring; central axis appears to rotate)
+  // - While a building remains selected, user can freely toggle between 'free' and 'ring'
+  useEffect(() => {
+    const prev = prevSelectedForFrameRef.current;
+    prevSelectedForFrameRef.current = selectedLocationId;
+    if (prev === null && selectedLocationId !== null) {
+      setRotationFrame('ring');
+    } else if (prev !== null && selectedLocationId === null) {
+      setRotationFrame('free');
+    }
+  }, [selectedLocationId]);
+
   // Lightweight wheel-spin rotation + pinned-sector cage update (zero 3D geometry rebuild in Full Ring mode!)
   useEffect(() => {
     const group = contentGroupRef.current;
     if (!group) return;
+    const sectorRad = (2 * Math.PI) / SECTORS_COUNT;
+    if (prevSpinSectorRef.current !== spinSector) {
+      prevSpinSectorRef.current = spinSector;
+      ringSpinAngleRef.current = (spinSector - 0.5) * sectorRad;
+    }
     if (mode === 'ring') {
-      const sectorRad = (2 * Math.PI) / SECTORS_COUNT;
-      const wheelSpinRad = (spinSector - 0.5) * sectorRad;
       group.rotation.order = 'XYZ';
-      group.rotation.set(Math.PI + Math.PI / 2, wheelSpinRad, 0);
+      group.rotation.set(Math.PI + Math.PI / 2, ringSpinAngleRef.current, 0);
 
       if (pinCageRef.current) {
         pinCageRef.current.rotation.y = -(pinnedSector - 1) * sectorRad;
@@ -1078,6 +1209,52 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     needsRenderRef.current = true;
     overlayDirtyRef.current = true;
   }, [mode, spinSector, pinnedSector]);
+
+  // Build stationary faint external station wireframe once per theme (3 batched LineSegments draw calls)
+  useEffect(() => {
+    const extGrp = externalGroupRef.current;
+    if (!extGrp) return;
+
+    const clearExt = () => {
+      while (extGrp.children.length > 0) {
+        const child = extGrp.children[0];
+        extGrp.remove(child);
+        child.traverse((obj) => {
+          if (obj instanceof THREE.LineSegments || obj instanceof THREE.Line || obj instanceof THREE.Mesh) {
+            obj.geometry.dispose();
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach((m) => m.dispose());
+          }
+        });
+      }
+    };
+
+    clearExt();
+    const { group: wireGroup, markers } = buildExternalStationWireframe(theme === 'dark');
+    extGrp.add(wireGroup);
+    externalMarkersRef.current = markers;
+    extGrp.visible = modeRef.current === 'ring' && showExternalRef.current;
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
+
+    return () => {
+      clearExt();
+    };
+  }, [theme]);
+
+  // Toggle external wireframe visibility instantaneously without rebuilding any geometry
+  useEffect(() => {
+    const extGrp = externalGroupRef.current;
+    if (extGrp) {
+      extGrp.visible = mode === 'ring' && showExternal;
+    }
+    const rotExtGrp = rotatingExtGroupRef.current;
+    if (rotExtGrp) {
+      rotExtGrp.visible = mode === 'ring' && showExternal;
+    }
+    needsRenderRef.current = true;
+    overlayDirtyRef.current = true;
+  }, [mode, showExternal]);
 
   // Only trigger a full 3D rebuild on pinnedSector change when in Cutaway mode (Full Ring rotates in-place)
   const cutawaySectorKey = mode === 'cutaway' ? pinnedSector : 0;
@@ -1111,6 +1288,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     };
     pinCageRef.current = null;
     selectionGroupRef.current = null;
+    rotatingExtGroupRef.current = null;
     sceneVisualsRef.current = null;
     while (group.children.length > 0) {
       const child = group.children[0];
@@ -1532,6 +1710,17 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
             -Math.sin(pinA) * rSide
           ),
         });
+
+        // Faint external station landmark markers (projected against stationary externalGroup)
+        for (const em of externalMarkersRef.current) {
+          nextRimMarkers.push({
+            id: em.id,
+            text: em.text,
+            kind: 'external',
+            space: 'external',
+            localPos: em.localPos.clone(),
+          });
+        }
       }
 
       // Pinned sector highlight cage built at Sector 1 and rotated in-place (zero rebuild on sector click!)
@@ -1577,6 +1766,27 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
 
       const innerRingR = RING_R_OUTER - 4 * DECK_THICK - 3 * explodeStep;
       const transferDocks = locations.filter((l) => l.zone === 'transfer_ring');
+
+      // Rotating Spoke-D lower-g external industrial & fuel wireframe (0.13g – 0.85g, toggled by Ext)
+      {
+        const { group: spokeDWire, markers: spokeDMarkers } = buildSpokeDIndustrialWireframe(
+          isDark,
+          innerRingR,
+          TRANSFER_R
+        );
+        spokeDWire.visible = showExternalRef.current;
+        group.add(spokeDWire);
+        rotatingExtGroupRef.current = spokeDWire;
+        for (const sm of spokeDMarkers) {
+          nextRimMarkers.push({
+            id: sm.id,
+            text: sm.text,
+            kind: 'external',
+            space: 'ring',
+            localPos: sm.localPos.clone(),
+          });
+        }
+      }
 
       for (const sp of SPOKES) {
         // Angle 0 deg = +Z? Using same convention: Spoke A at 0 deg (between S48 & S01)
@@ -3152,7 +3362,66 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
               >
                 Hub
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExternal(true);
+                  setCamTargetY(0);
+                  setPresetTick((p) => ({ preset: 'station', n: p.n + 1 }));
+                }}
+                title="Zoom out to frame the entire 1.85 km Rev. 4 station (Reactor Core to Outboard Loop 1/2 Radiator Mast)"
+              >
+                Station
+              </button>
             </div>
+            <button
+              type="button"
+              className={`tiny-btn ${showExternal ? 'active' : ''}`}
+              onClick={() => setShowExternal((v) => !v)}
+              title="Toggle faint wireframe of external station structures (boom, radiators, industrial bay, reactor & stellar dock)"
+            >
+              Ext
+            </button>
+            <div
+              className="segmented"
+              title="2.0 RPM Rotation Reference Frame: Free (ring rotates around fixed axis) or Ring-Locked (camera follows ring while central axis rotates)"
+            >
+              <button
+                type="button"
+                className={rotationFrame === 'free' ? 'active' : ''}
+                onClick={() => {
+                  setRotationFrame('free');
+                  needsRenderRef.current = true;
+                  overlayDirtyRef.current = true;
+                }}
+                title="Free (Axis-Fixed): Habitat ring rotates at 2.0 RPM around the stationary boom & radiators"
+              >
+                Free
+              </button>
+              <button
+                type="button"
+                className={rotationFrame === 'ring' ? 'active' : ''}
+                onClick={() => {
+                  setRotationFrame('ring');
+                  needsRenderRef.current = true;
+                  overlayDirtyRef.current = true;
+                }}
+                title="Ring-Locked: Camera stays aligned to the rotating ring while the despun central axis appears to rotate"
+              >
+                Ring
+              </button>
+            </div>
+            <button
+              type="button"
+              className={`tiny-btn ${rotateRing ? 'active' : ''}`}
+              onClick={() => {
+                setRotateRing((v) => !v);
+                needsRenderRef.current = true;
+              }}
+              title="Toggle live 2.0 RPM station rotation (syncs with Sim play/pause and 1×/3× speed)"
+            >
+              ↻
+            </button>
           </div>
         )}
 

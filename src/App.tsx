@@ -206,16 +206,25 @@ export const App: React.FC = () => {
     [activeDeck, unrolledMode]
   );
 
+  const handleToggleSelectLocation = useCallback((id: string | null) => {
+    setSelectedLocationId((cur) => (id !== null && cur === id ? null : id));
+  }, []);
+
   const handleInspectorSelect = useCallback(
     (id: string) => {
-      setSelectedLocationId(id);
-      const loc = store.locations.find((l) => l.id === id);
-      if (loc) {
-        if (loc.sectorStart != null) setPinnedSector(loc.sectorStart);
-        ensureLocationDeckVisible(loc);
+      setSelectedLocationId((cur) => {
+        if (cur === id) return null;
+        return id;
+      });
+      if (selectedLocationId !== id) {
+        const loc = store.locations.find((l) => l.id === id);
+        if (loc) {
+          if (loc.sectorStart != null) setPinnedSector(loc.sectorStart);
+          ensureLocationDeckVisible(loc);
+        }
       }
     },
-    [store.locations, ensureLocationDeckVisible]
+    [selectedLocationId, store.locations, ensureLocationDeckVisible]
   );
 
   const handleTableJump = useCallback(
@@ -595,7 +604,7 @@ export const App: React.FC = () => {
                       activeSector={activeSector}
                       pinnedSector={pinnedSector}
                       typeFilter={typeFilter}
-                      onSelectLocation={setSelectedLocationId}
+                      onSelectLocation={handleToggleSelectLocation}
                       onHoverSector={setHoveredSector}
                       onPinSector={setPinnedSector}
                       onDragCreate={handleDragCreate}
@@ -620,7 +629,7 @@ export const App: React.FC = () => {
                     activeSector={activeSector}
                     pinnedSector={pinnedSector}
                     onChangeDeck={setActiveDeck}
-                    onSelectLocation={setSelectedLocationId}
+                    onSelectLocation={handleToggleSelectLocation}
                     onHoverSector={setHoveredSector}
                     onPinSector={setPinnedSector}
                     svgRef={unrolledSvgRef}
@@ -649,7 +658,7 @@ export const App: React.FC = () => {
                     selectedLocationId={selectedLocationId}
                     typeFilter={typeFilter}
                     theme={theme}
-                    onSelectLocation={setSelectedLocationId}
+                    onSelectLocation={handleToggleSelectLocation}
                     onPinSector={setPinnedSector}
                   />
                 </section>
@@ -668,7 +677,7 @@ export const App: React.FC = () => {
                       pinnedSector={pinnedSector}
                       selectedLocationId={selectedLocationId}
                       typeFilter={typeFilter}
-                      onSelectLocation={setSelectedLocationId}
+                      onSelectLocation={handleToggleSelectLocation}
                       onHoverSector={setHoveredSector}
                       onPinSector={setPinnedSector}
                     />
@@ -687,7 +696,7 @@ export const App: React.FC = () => {
                       sector={activeSector}
                       selectedLocationId={selectedLocationId}
                       typeFilter={typeFilter}
-                      onSelectLocation={setSelectedLocationId}
+                      onSelectLocation={handleToggleSelectLocation}
                     />
                   </section>
                 </div>
@@ -717,7 +726,7 @@ export const App: React.FC = () => {
                   selectedLocationId={selectedLocationId}
                   typeFilter={typeFilter}
                   theme={theme}
-                  onSelectLocation={setSelectedLocationId}
+                  onSelectLocation={handleToggleSelectLocation}
                   onPinSector={setPinnedSector}
                 />
               </section>
@@ -733,7 +742,7 @@ export const App: React.FC = () => {
                   sector={activeSector}
                   selectedLocationId={selectedLocationId}
                   typeFilter={typeFilter}
-                  onSelectLocation={setSelectedLocationId}
+                  onSelectLocation={handleToggleSelectLocation}
                 />
               </section>
             </div>
