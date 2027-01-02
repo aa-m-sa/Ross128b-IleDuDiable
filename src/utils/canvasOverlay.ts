@@ -62,3 +62,19 @@ export function getTramPalette(kind: TramKind): { fill: string; stroke: string }
   if (kind === 'cargo') return { fill: '#f97316', stroke: '#9a3412' };
   return { fill: '#ef4444', stroke: '#7f1d1d' };
 }
+
+/**
+ * Observes size changes on an SVG/canvas stage so paused 2D traffic overlays
+ * immediately re-sync their backing buffer and transform on window resize or sidebar toggles.
+ */
+export function observeCanvasStageResize(
+  target: Element | null,
+  onResize: () => void
+): () => void {
+  if (!target || typeof ResizeObserver === 'undefined') return () => {};
+  const observer = new ResizeObserver(() => {
+    onResize();
+  });
+  observer.observe(target);
+  return () => observer.disconnect();
+}

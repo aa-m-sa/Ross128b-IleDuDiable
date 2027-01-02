@@ -25,7 +25,7 @@ import {
 } from '../utils/geometry';
 import type { LabelMode } from './UnrolledPlanView';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
-import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
+import { getTramPalette, observeCanvasStageResize, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface CrossSectionViewProps {
   locations: StationLocation[];
@@ -190,7 +190,14 @@ const CrossSectionViewInner: React.FC<CrossSectionViewProps> = ({
     };
 
     renderSimTickRef.current = renderTick;
-    return trafficSim.subscribe(renderTick);
+    const unsubSim = trafficSim.subscribe(renderTick);
+    const unsubResize = observeCanvasStageResize(svgRef.current, () =>
+      renderTick(trafficSim.simRef.current)
+    );
+    return () => {
+      unsubSim();
+      unsubResize();
+    };
   }, [trafficSim]);
 
   // Immediately repaint canvas when sector or layout width changes (even when paused)

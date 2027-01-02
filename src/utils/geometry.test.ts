@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampSector,
   computeFloorAreaSqM,
   detectOverlaps,
   expandDecks,
   expandLanes,
   expandSectors,
+  formatCoordSummary,
   getArteryPassageMode,
+  getIntersectingArteries,
   getSectorSegments,
   getShortLabel,
+  isOpenSpace,
   isTransverseArtery,
+  isWalkwayCorridor,
+  locationCoversDeck,
+  locationCoversSector,
 } from './geometry';
 import { STATION_SPECS, type StationLocation } from '../types/station';
 
@@ -254,5 +261,82 @@ describe('station geometry utilities', () => {
     // Bridge over atrium must resolve to 'underpass' in either order
     expect(getArteryPassageMode([atrium, bridge], 11, 'C', 3).mode).toBe('underpass');
     expect(getArteryPassageMode([bridge, atrium], 11, 'C', 3).mode).toBe('underpass');
+  });
+
+  it('classifies getIntersectingArteries and formats coordinate summaries cleanly', () => {
+    const blvd = makeLoc({
+      id: 'blvd',
+      type: 'walkway',
+      layer: 'artery',
+      sectorStart: 1,
+      sectorEnd: 48,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1,
+      deckEnd: 1,
+    });
+    const solid = makeLoc({
+      id: 'solid-c',
+      sectorStart: 10,
+      sectorEnd: 11,
+      laneStart: 'C',
+      laneEnd: 'D',
+      deckStart: 1,
+      deckEnd: 2,
+      layer: 'structure',
+    });
+    const bridge = makeLoc({
+      id: 'br-c',
+      sectorStart: 12,
+      sectorEnd: 12,
+      laneStart: 'B',
+      laneEnd: 'D',
+      deckStart: 1,
+      deckEnd: 1,
+      layer: 'bridge',
+    });
+    const plaza = makeLoc({
+      id: 'plaza-c',
+      type: 'open_area',
+      layer: 'atrium',
+      sectorStart: 1,
+      sectorEnd: 2,
+      laneStart: 'C',
+      laneEnd: 'D',
+      deckStart: 1,
+      deckEnd: 4,
+    });
+    const dockA = makeLoc({
+      id: 'dock-a',
+      zone: 'transfer_ring',
+      sectorStart: null,
+      sectorEnd: null,
+      laneStart: 'A',
+      laneEnd: 'A',
+      deckStart: null,
+      deckEnd: null,
+      type: 'dock',
+    });
+
+    const all = [blvd, solid, bridge, plaza, dockA];
+    expect(getIntersectingArteries(solid, all)).toEqual([{ artery: blvd, mode: 'tunnel' }]);
+    expect(getIntersectingArteries(bridge, all)).toEqual([{ artery: blvd, mode: 'underpass' }]);
+    expect(getIntersectingArteries(plaza, all)).toEqual([{ artery: blvd, mode: 'open' }]);
+    expect(getIntersectingArteries(blvd, all)).toEqual([]);
+
+    expect(formatCoordSummary(blvd)).toBe('S01–48 · LC · D1');
+    expect(formatCoordSummary(solid)).toBe('S10–11 · LC–D · D1–D2');
+    expect(formatCoordSummary(dockA)).toBe('transfer ring Spoke A');
+
+    expect(clampSector(-5)).toBe(1);
+    expect(clampSector(99)).toBe(48);
+    expect(locationCoversDeck(solid, 2)).toBe(true);
+    expect(locationCoversDeck(solid, 3)).toBe(false);
+    expect(locationCoversDeck(solid, 'all')).toBe(true);
+    expect(locationCoversSector(solid, 11)).toBe(true);
+    expect(locationCoversSector(solid, 12)).toBe(false);
+    expect(isOpenSpace(plaza)).toBe(true);
+    expect(isOpenSpace(solid)).toBe(false);
+    expect(isWalkwayCorridor(blvd)).toBe(true);
   });
 });

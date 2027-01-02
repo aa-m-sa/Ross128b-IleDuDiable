@@ -24,7 +24,7 @@ import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
 import { useSvgPanZoom } from '../hooks/useSvgPanZoom';
-import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
+import { getTramPalette, observeCanvasStageResize, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface UnrolledIso3DViewProps {
   locations: StationLocation[];
@@ -260,7 +260,14 @@ const UnrolledIso3DViewInner: React.FC<UnrolledIso3DViewProps> = ({
     };
 
     renderIsoSimTickRef.current = renderTick;
-    return trafficSim.subscribe(renderTick);
+    const unsubSim = trafficSim.subscribe(renderTick);
+    const unsubResize = observeCanvasStageResize(localSvgRef.current, () =>
+      renderTick(trafficSim.simRef.current)
+    );
+    return () => {
+      unsubSim();
+      unsubResize();
+    };
   }, [trafficSim]);
 
   // Immediately refresh canvas on deck/gap/artery/zoom change (even when paused)

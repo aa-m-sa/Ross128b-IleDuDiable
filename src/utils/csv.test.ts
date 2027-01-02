@@ -7,7 +7,15 @@ import {
   serializeLocationsCsv,
   slugify,
 } from './csv';
-import type { StationLocation } from '../types/station';
+import { detectOverlaps } from './geometry';
+import {
+  computeConnectivityAudit,
+  planWalkingConnections,
+  type ConnectionRules,
+} from './connections';
+import { LANES, type StationLocation } from '../types/station';
+import productionCsv from '../../definitions/Ile du Diable locations.csv?raw';
+import connectionRulesJson from '../../definitions/connection-rules.json';
 
 describe('CSV utilities', () => {
   it('parses RFC-4180 quoted fields, escaped quotes, BOM, and CRLF', () => {
@@ -96,5 +104,48 @@ describe('CSV utilities', () => {
   it('slugifies names safely into lowercase URL/ID-safe slugs', () => {
     expect(slugify("Vaatturi Ziek'ek'ik'n koju")).toBe('vaatturi-ziek-ek-ik-n-koju');
     expect(slugify('  D-D Mercantile Tower  ')).toBe('d-d-mercantile-tower');
+  });
+});
+
+describe('production station CSV integrity (definitions/Ile du Diable locations.csv)', () => {
+  const locs = parseLocationsCsv(productionCsv);
+
+  it('parses cleanly with unique IDs, valid coordinates, and lossless CSV round-trip', () => {
+    expect(locs.length).toBeGreaterThan(200);
+
+    const ids = new Set(locs.map((l) => l.id));
+    expect(ids.size).toBe(locs.length);
+
+    const validLanes = new Set<string>(LANES);
+    for (const loc of locs) {
+      expect(loc.id.trim().length).toBeGreaterThan(0);
+      expect(loc.name.trim().length).toBeGreaterThan(0);
+      if (loc.zone === 'ring') {
+        expect(loc.sectorStart).toBeGreaterThanOrEqual(1);
+        expect(loc.sectorStart).toBeLessThanOrEqual(48);
+        if (loc.sectorEnd != null) {
+          expect(loc.sectorEnd).toBeGreaterThanOrEqual(1);
+          expect(loc.sectorEnd).toBeLessThanOrEqual(48);
+        }
+        expect(loc.laneStart && validLanes.has(loc.laneStart)).toBe(true);
+        if (loc.laneEnd) expect(validLanes.has(loc.laneEnd)).toBe(true);
+        expect(loc.deckStart).toBeGreaterThanOrEqual(1);
+        expect(loc.deckStart).toBeLessThanOrEqual(4);
+      }
+    }
+
+    // Round-trip stability
+    expect(parseLocationsCsv(serializeLocationsCsv(locs))).toEqual(locs);
+  });
+
+  it('has zero solid structure overlaps and 100% building connectivity under connection-rules.json', () => {
+    const overlaps = detectOverlaps(locs);
+    expect(overlaps).toEqual([]);
+
+    const rules = connectionRulesJson as unknown as ConnectionRules;
+    const conns = planWalkingConnections(locs, rules);
+    const audit = computeConnectivityAudit(locs, conns, rules);
+    expect(audit.totalBuildings).toBeGreaterThan(100);
+    expect(audit.isolatedIds.size).toBe(0);
   });
 });

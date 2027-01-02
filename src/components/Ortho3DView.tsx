@@ -29,6 +29,8 @@ import type { LabelMode } from './UnrolledPlanView';
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
 import {
+  ORTHO_RING_ROTATION_X,
+  ORTHO_RING_WIDTH,
   orthoToSharedView,
   sharedViewToOrtho,
   type SharedCameraView,
@@ -57,6 +59,8 @@ interface Ortho3DViewProps {
   typeFilter?: LocationType | null;
   theme: 'blueprint' | 'dark';
   sharedCameraRef?: React.MutableRefObject<SharedCameraView | null>;
+  rotationFrame?: RotationFrame3D;
+  onChangeRotationFrame?: (frame: RotationFrame3D) => void;
   onSelectLocation: (id: string | null) => void;
   onPinSector: (sector: number) => void;
 }
@@ -126,7 +130,7 @@ function sectorRingDistance(a: number, b: number): number {
 // Scaled engineering units (1 unit = 10 meters)
 const RING_R_OUTER = 22.4; // ~223.5 m radius
 const DECK_THICK = 0.72; // exaggerated slightly for legibility
-const RING_WIDTH = 7.4; // 74 m wide (Lanes A..F along Y axis)
+const RING_WIDTH = ORTHO_RING_WIDTH; // 74 m wide (Lanes A..F along Y axis)
 const LANE_W = RING_WIDTH / 6;
 const TRANSFER_R = 4.2; // slightly enlarged from 3.0 for visual clarity
 
@@ -251,6 +255,8 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   typeFilter = null,
   theme,
   sharedCameraRef,
+  rotationFrame: controlledRotationFrame,
+  onChangeRotationFrame,
   onSelectLocation,
   onPinSector,
 }) => {
@@ -272,9 +278,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const [followActiveSector, setFollowActiveSector] = useState<boolean>(true);
   const [manualSpinSector, setManualSpinSector] = useState<number>(1);
   const [showExternal, setShowExternal] = useState<boolean>(true);
-  const [rotationFrame, setRotationFrame] = useState<RotationFrame3D>(() =>
+  const [localRotationFrame, setLocalRotationFrame] = useState<RotationFrame3D>(() =>
     selectedLocationId ? 'ring' : 'free'
   );
+  const rotationFrame = controlledRotationFrame ?? localRotationFrame;
+  const setRotationFrame = onChangeRotationFrame ?? setLocalRotationFrame;
   const [rotateRing, setRotateRing] = useState<boolean>(true);
   const [camTargetY, setCamTargetY] = useState<number>(-RING_R_OUTER + 2.2); // default: bottom habited ring floor
   const [balloonScope, setBalloonScope] = useState<BalloonScope3D>('nearby');
@@ -309,9 +317,10 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   const simSpeedRef = useRef<number>(trafficSim.speed);
   simSpeedRef.current = trafficSim.speed;
   const ringSpinAngleRef = useRef<number>(
-    (spinSector - 0.5) * ((2 * Math.PI) / SECTORS_COUNT)
+    sharedCameraRef?.current?.ringSpinAngle ??
+      (spinSector - 0.5) * ((2 * Math.PI) / SECTORS_COUNT)
   );
-  const extSpinAngleRef = useRef<number>(0);
+  const extSpinAngleRef = useRef<number>(sharedCameraRef?.current?.extSpinAngle ?? 0);
   const prevSpinSectorRef = useRef<number>(spinSector);
   const prevSelectedForFrameRef = useRef<string | null>(selectedLocationId);
   const clickableMeshesRef = useRef<THREE.Object3D[]>([]);
@@ -360,11 +369,13 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     edgeBackDefault: THREE.LineBasicMaterial;
     edgeFrontSelected: THREE.LineBasicMaterial;
     edgeBackSelected: THREE.LineBasicMaterial;
+    edgeGhostMat: THREE.LineBasicMaterial;
     depthPrepassMat: THREE.MeshBasicMaterial;
     mergedDepthMesh: THREE.Mesh | null;
     tunnelCasingMat: THREE.LineBasicMaterial;
     pinCageMat: THREE.LineBasicMaterial | null;
     cutawayHlWireMat: THREE.LineBasicMaterial | null;
+    blockMatPool: Map<string, THREE.MeshLambertMaterial>;
     getBlockMat: (
       color3d: string | number,
       isSel: boolean,
@@ -486,17 +497,22 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     controls.zoomSpeed = 1.2;
     controls.panSpeed = 0.8;
     controls.dynamicDampingFactor = 0.12;
-    controls.addEventListener('change', () => {
-      needsRenderRef.current = true;
-      overlayDirtyRef.current = true;
-      if (sharedCameraRef && modeRef.current === 'ring') {
+    const syncSharedCamera = () => {
+      if (sharedCameraRef && modeRef.current === 'ring' && !suppressSyncRef.current) {
         sharedCameraRef.current = orthoToSharedView(
           camera.position,
           controls.target,
           camera.zoom,
-          camera.up
+          camera.up,
+          ringSpinAngleRef.current,
+          extSpinAngleRef.current
         );
       }
+    };
+    controls.addEventListener('change', () => {
+      needsRenderRef.current = true;
+      overlayDirtyRef.current = true;
+      syncSharedCamera();
     });
     controlsRef.current = controls;
 
@@ -521,7 +537,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     // Uses XYZ order so rotation.y spins cleanly around the station's own axial spin axis in Ring-locked mode
     const externalGroup = new THREE.Group();
     externalGroup.rotation.order = 'XYZ';
-    externalGroup.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+    externalGroup.rotation.set(ORTHO_RING_ROTATION_X, extSpinAngleRef.current, 0);
     scene.add(externalGroup);
     externalGroupRef.current = externalGroup;
 
@@ -959,14 +975,18 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           ringSpinAngleRef.current -= dTheta;
           if (grp) {
             grp.rotation.order = 'XYZ';
-            grp.rotation.set(Math.PI + Math.PI / 2, ringSpinAngleRef.current, 0);
+            grp.rotation.set(ORTHO_RING_ROTATION_X, ringSpinAngleRef.current, 0);
           }
         } else {
           extSpinAngleRef.current += dTheta;
           if (extGrp) {
             extGrp.rotation.order = 'XYZ';
-            extGrp.rotation.set(Math.PI + Math.PI / 2, extSpinAngleRef.current, 0);
+            extGrp.rotation.set(ORTHO_RING_ROTATION_X, extSpinAngleRef.current, 0);
           }
+        }
+        if (sharedCameraRef?.current) {
+          sharedCameraRef.current.ringSpinAngle = ringSpinAngleRef.current;
+          sharedCameraRef.current.extSpinAngle = extSpinAngleRef.current;
         }
       }
 
@@ -980,10 +1000,68 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     animate();
 
     return () => {
+      syncSharedCamera();
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+
+      // Deduplicated full GPU disposal of scene groups, InstancedMeshes, and pooled materials on unmount
+      const disposedMats = new Set<THREE.Material>();
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposeMat = (m: THREE.Material | null | undefined) => {
+        if (m && !disposedMats.has(m)) {
+          disposedMats.add(m);
+          m.dispose();
+        }
+      };
+      const disposeGeo = (g: THREE.BufferGeometry | null | undefined) => {
+        if (g && !disposedGeos.has(g)) {
+          disposedGeos.add(g);
+          g.dispose();
+        }
+      };
+      const disposeTree = (grp: THREE.Group | null) => {
+        if (!grp) return;
+        while (grp.children.length > 0) {
+          const child = grp.children[0];
+          grp.remove(child);
+          child.traverse((obj) => {
+            if (obj instanceof THREE.InstancedMesh) {
+              obj.dispose();
+            }
+            if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
+              disposeGeo(obj.geometry);
+              if (Array.isArray(obj.material)) obj.material.forEach(disposeMat);
+              else disposeMat(obj.material);
+            } else if (obj instanceof THREE.Sprite) {
+              disposeMat(obj.material);
+            }
+          });
+        }
+      };
+      const prevVis = sceneVisualsRef.current;
+      if (prevVis) {
+        prevVis.blockMatPool.forEach((m) => disposeMat(m));
+        disposeMat(prevVis.edgeFrontDefault);
+        disposeMat(prevVis.edgeBackDefault);
+        disposeMat(prevVis.edgeFrontSelected);
+        disposeMat(prevVis.edgeBackSelected);
+        disposeMat(prevVis.edgeGhostMat);
+        disposeMat(prevVis.depthPrepassMat);
+        disposeMat(prevVis.tunnelCasingMat);
+        disposeMat(prevVis.pinCageMat);
+        disposeMat(prevVis.cutawayHlWireMat);
+        sceneVisualsRef.current = null;
+      }
+      disposeTree(contentGroupRef.current);
+      disposeTree(externalGroupRef.current);
+      simMeshesRef.current = { pedMesh: null, tramMesh: null, elevMesh: null };
+      clickableMeshesRef.current = [];
+      pinCageRef.current = null;
+      selectionGroupRef.current = null;
+      rotatingExtGroupRef.current = null;
+
       controls.dispose();
       glowTexRef.current?.dispose();
       glowTexRef.current = null;
@@ -997,18 +1075,27 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   // Track previous camTargetY so Elev slider shifts vertically without double-shifting on preset clicks
   const prevTargetYRef = useRef<number>(camTargetY);
 
-  // Camera presets (runs on initial mount and when the user clicks Iso / Top / Side / Station — NOT on mode switch)
-  // Camera presets (skip default reset on initial mount if restoring from sharedCameraRef)
-  const restoredFromSharedRef = useRef(false);
+  // Camera presets (StrictMode-safe: restore from sharedCameraRef on mount when n === 0)
+  const suppressSyncRef = useRef(false);
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrls = controlsRef.current;
     if (!cam || !ctrls) return;
 
     const curMode = modeRef.current;
-    if (presetTick.n === 0 && !restoredFromSharedRef.current && sharedCameraRef?.current && curMode === 'ring') {
-      restoredFromSharedRef.current = true;
+    if (presetTick.n === 0 && sharedCameraRef?.current && curMode === 'ring') {
+      suppressSyncRef.current = true;
       const mapped = sharedViewToOrtho(sharedCameraRef.current);
+      ringSpinAngleRef.current = mapped.ringSpinAngle;
+      extSpinAngleRef.current = mapped.extSpinAngle;
+      if (contentGroupRef.current) {
+        contentGroupRef.current.rotation.order = 'XYZ';
+        contentGroupRef.current.rotation.set(ORTHO_RING_ROTATION_X, mapped.ringSpinAngle, 0);
+      }
+      if (externalGroupRef.current) {
+        externalGroupRef.current.rotation.order = 'XYZ';
+        externalGroupRef.current.rotation.set(ORTHO_RING_ROTATION_X, mapped.extSpinAngle, 0);
+      }
       cam.position.set(...mapped.position);
       cam.up.set(...mapped.up);
       cam.zoom = mapped.zoom;
@@ -1017,6 +1104,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       prevTargetYRef.current = mapped.target[1];
       setCamTargetY(mapped.target[1]);
       ctrls.update();
+      suppressSyncRef.current = false;
       needsRenderRef.current = true;
       overlayDirtyRef.current = true;
       return;
@@ -1030,7 +1118,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       // Align external station upright (single-plane radiator fin vertical like R128-ST-004) on Station preset
       if (rotationFrameRef.current === 'free' && externalGroupRef.current) {
         extSpinAngleRef.current = 0;
-        externalGroupRef.current.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+        externalGroupRef.current.rotation.set(ORTHO_RING_ROTATION_X, 0, 0);
       }
       // Full-station overview framing Rev. 4 (Reactor Core z=+100 through Loop 1/2 Mast z=-85, 840 m fin span)
       const midZ = 7.5;
@@ -1045,7 +1133,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     } else if (presetTick.preset === 'side' && curMode === 'ring' && rotationFrameRef.current === 'free') {
       if (externalGroupRef.current) {
         extSpinAngleRef.current = 0;
-        externalGroupRef.current.rotation.set(Math.PI + Math.PI / 2, 0, 0);
+        externalGroupRef.current.rotation.set(ORTHO_RING_ROTATION_X, 0, 0);
       }
     } else if (presetTick.preset === 'iso') {
       cam.position.set(dist * 0.72, targetY + dist * 0.34, dist * 0.72);
@@ -1091,7 +1179,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         ? contentGroupRef.current.rotation.y
         : ringSpinAngleRef.current;
     const wheelQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(Math.PI + Math.PI / 2, liveWheelSpin, 0, 'XYZ')
+      new THREE.Euler(ORTHO_RING_ROTATION_X, liveWheelSpin, 0, 'XYZ')
     );
     const T_world = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).applyQuaternion(wheelQuat).normalize();
     const U_world = new THREE.Vector3(-Math.cos(a), 0, Math.sin(a)).applyQuaternion(wheelQuat).normalize();
@@ -1196,11 +1284,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     needsRenderRef.current = true;
   }, [overlayItems, rimMarkers, labelMode, selectedLocationId, hoveredBalloonId, balloonScope]);
 
-  // Auto-switch rotation reference frame on initial selection / deselection:
-  // - Nothing selected -> 'free' (ring rotates around stationary central axis)
-  // - Building first selected -> 'ring' (camera locked to ring; central axis appears to rotate)
-  // - While a building remains selected, user can freely toggle between 'free' and 'ring'
+  // Auto-switch rotation reference frame when uncontrolled (when controlled via App.tsx, App handles both Ortho & Orbit)
   useEffect(() => {
+    if (onChangeRotationFrame) return;
     const prev = prevSelectedForFrameRef.current;
     prevSelectedForFrameRef.current = selectedLocationId;
     if (prev === null && selectedLocationId !== null) {
@@ -1208,7 +1294,7 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     } else if (prev !== null && selectedLocationId === null) {
       setRotationFrame('free');
     }
-  }, [selectedLocationId]);
+  }, [selectedLocationId, onChangeRotationFrame, setRotationFrame]);
 
   // Lightweight wheel-spin rotation + pinned-sector cage update (zero 3D geometry rebuild in Full Ring mode!)
   useEffect(() => {
@@ -1221,7 +1307,11 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
     }
     if (mode === 'ring') {
       group.rotation.order = 'XYZ';
-      group.rotation.set(Math.PI + Math.PI / 2, ringSpinAngleRef.current, 0);
+      group.rotation.set(ORTHO_RING_ROTATION_X, ringSpinAngleRef.current, 0);
+      if (sharedCameraRef?.current) {
+        sharedCameraRef.current.ringSpinAngle = ringSpinAngleRef.current;
+        sharedCameraRef.current.extSpinAngle = extSpinAngleRef.current;
+      }
 
       if (pinCageRef.current) {
         pinCageRef.current.rotation.y = -(pinnedSector - 1) * sectorRad;
@@ -1319,6 +1409,19 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
         g.dispose();
       }
     };
+    const prevVisuals = sceneVisualsRef.current;
+    if (prevVisuals) {
+      prevVisuals.blockMatPool.forEach((m) => disposeMat(m));
+      disposeMat(prevVisuals.edgeFrontDefault);
+      disposeMat(prevVisuals.edgeBackDefault);
+      disposeMat(prevVisuals.edgeFrontSelected);
+      disposeMat(prevVisuals.edgeBackSelected);
+      disposeMat(prevVisuals.edgeGhostMat);
+      disposeMat(prevVisuals.depthPrepassMat);
+      disposeMat(prevVisuals.tunnelCasingMat);
+      if (prevVisuals.pinCageMat) disposeMat(prevVisuals.pinCageMat);
+      if (prevVisuals.cutawayHlWireMat) disposeMat(prevVisuals.cutawayHlWireMat);
+    }
     pinCageRef.current = null;
     selectionGroupRef.current = null;
     rotatingExtGroupRef.current = null;
@@ -1327,6 +1430,9 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       const child = group.children[0];
       group.remove(child);
       child.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
         if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
           disposeGeo(obj.geometry);
           if (Array.isArray(obj.material)) {
@@ -3143,11 +3249,13 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
       edgeBackDefault,
       edgeFrontSelected,
       edgeBackSelected,
+      edgeGhostMat,
       depthPrepassMat,
       mergedDepthMesh,
       tunnelCasingMat,
       pinCageMat,
       cutawayHlWireMat,
+      blockMatPool,
       getBlockMat,
       buildingEntries,
       dockEntries,

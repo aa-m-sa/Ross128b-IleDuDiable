@@ -9,7 +9,8 @@ function triggerDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // Defer revocation briefly so browsers finish initiating the download cleanly without leaking the URL
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function downloadLocationsCsv(locations: StationLocation[]) {
@@ -18,19 +19,31 @@ export function downloadLocationsCsv(locations: StationLocation[]) {
   triggerDownload(blob, 'Ile du Diable locations.csv');
 }
 
-function buildStandaloneSvgString(svgEl: SVGSVGElement): string {
+export function buildStandaloneSvgString(svgEl: SVGSVGElement): string {
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
 
-  // Inline key visual styles so standalone SVG renders identically outside the app
+  // Inline both :root custom properties (for inline fill="var(--...)" attributes) and class styles
   const rootStyles = getComputedStyle(document.documentElement);
   const bg = rootStyles.getPropertyValue('--bg-canvas').trim() || '#ffffff';
+  const bgPanel = rootStyles.getPropertyValue('--bg-panel').trim() || bg;
   const fg = rootStyles.getPropertyValue('--ink').trim() || '#0f172a';
   const muted = rootStyles.getPropertyValue('--muted').trim() || '#64748b';
   const grid = rootStyles.getPropertyValue('--grid-line').trim() || '#cbd5e1';
+  const accent = rootStyles.getPropertyValue('--accent').trim() || '#0284c7';
+  const accentSoft = rootStyles.getPropertyValue('--accent-soft').trim() || 'rgba(2, 132, 199, 0.14)';
 
   const styleNode = document.createElementNS('http://www.w3.org/2000/svg', 'style');
   styleNode.textContent = `
+    :root, svg {
+      --bg-canvas: ${bg};
+      --bg-panel: ${bgPanel};
+      --ink: ${fg};
+      --muted: ${muted};
+      --grid-line: ${grid};
+      --accent: ${accent};
+      --accent-soft: ${accentSoft};
+    }
     svg { background: ${bg}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .svg-hull-bg { fill: ${bg}; stroke: ${fg}; stroke-width: 1.5; }
     .svg-grid-cell { fill: transparent; stroke: ${grid}; stroke-width: 0.6; }
@@ -88,6 +101,9 @@ export function exportPngPlate(
         if (pngBlob) triggerDownload(pngBlob, filename);
       }, 'image/png');
     }
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = () => {
     URL.revokeObjectURL(url);
   };
   img.src = url;

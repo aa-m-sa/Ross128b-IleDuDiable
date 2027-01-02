@@ -30,6 +30,7 @@ import { detectOverlaps, locationCoversDeck } from './utils/geometry';
 import { computeConnectivityAudit, planWalkingConnections } from './utils/connections';
 import { computeStationMetrics } from './utils/stationMetrics';
 import type { SharedCameraView } from './utils/cameraSync';
+import { preloadOrbitTextures } from './utils/orbit3dStation';
 
 type WorkspaceTab = 'hybrid' | 'ortho3d' | 'orbit3d' | 'table';
 
@@ -39,6 +40,7 @@ export const App: React.FC = () => {
 
   const [activeDeck, setActiveDeck] = useState<Deck | 'all'>('all');
   const [unrolledMode, setUnrolledMode] = useState<'2d' | 'iso3d'>('2d');
+  const [rotationFrame, setRotationFrame] = useState<'free' | 'ring'>('free');
   const [layoutMode, setLayoutMode] = useState<'split' | 'strip'>('strip');
   const [toolMode, setToolMode] = useState<'block' | 'marker'>('block');
   const [labelMode, setLabelMode] = useState<LabelMode>('balloons');
@@ -56,8 +58,21 @@ export const App: React.FC = () => {
   const [showTelemetry, setShowTelemetry] = useState<boolean>(false);
 
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+  const prevSelectedForFrameRef = useRef<string | null>(null);
   const [pinnedSector, setPinnedSector] = useState<number>(1);
   const [hoveredSector, setHoveredSector] = useState<number | null>(null);
+
+  // Auto-switch 3D rotation reference frame consistently across both Ortho 3D and Orbit 3D:
+  // first selection locks camera to Ring; clearing selection returns to Free (axis-fixed) spin.
+  useEffect(() => {
+    const prev = prevSelectedForFrameRef.current;
+    prevSelectedForFrameRef.current = selectedLocationId;
+    if (prev === null && selectedLocationId !== null) {
+      setRotationFrame('ring');
+    } else if (prev !== null && selectedLocationId === null) {
+      setRotationFrame('free');
+    }
+  }, [selectedLocationId]);
 
   const unrolledSvgRef = useRef<SVGSVGElement>(null);
   const sharedCameraRef = useRef<SharedCameraView | null>(null);
@@ -73,6 +88,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Preload Orbit 3D PBR textures gently during idle time for instant tab switches
+  useEffect(() => {
+    preloadOrbitTextures('./textures/station');
+  }, []);
 
   // Keyboard shortcuts for Undo / Redo (disabled in read-only viewer mode)
   useEffect(() => {
@@ -670,6 +690,8 @@ export const App: React.FC = () => {
                     typeFilter={typeFilter}
                     theme={theme}
                     sharedCameraRef={sharedCameraRef}
+                    rotationFrame={rotationFrame}
+                    onChangeRotationFrame={setRotationFrame}
                     onSelectLocation={handleToggleSelectLocation}
                     onPinSector={setPinnedSector}
                   />
@@ -739,6 +761,8 @@ export const App: React.FC = () => {
                   typeFilter={typeFilter}
                   theme={theme}
                   sharedCameraRef={sharedCameraRef}
+                  rotationFrame={rotationFrame}
+                  onChangeRotationFrame={setRotationFrame}
                   onSelectLocation={handleToggleSelectLocation}
                   onPinSector={setPinnedSector}
                 />
@@ -772,7 +796,10 @@ export const App: React.FC = () => {
               <Orbit3DView
                 locations={store.locations}
                 trafficSim={trafficSim}
+                selectedLocation={selectedLocation}
                 sharedCameraRef={sharedCameraRef}
+                frameMode={rotationFrame}
+                onChangeFrameMode={setRotationFrame}
               />
             </section>
           )}

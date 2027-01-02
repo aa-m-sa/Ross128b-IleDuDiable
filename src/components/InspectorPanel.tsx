@@ -577,17 +577,23 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
             </span>
           </div>
           <ul>
-            {relevantWarnings.map((w) => (
-              <li key={w.id} className={`warn-${w.severity}`}>
-                <button
-                  type="button"
-                  className="warn-btn"
-                  onClick={() => onSelectLocation(w.locationIds[0])}
-                >
-                  {w.message}
-                </button>
-              </li>
-            ))}
+            {relevantWarnings.map((w) => {
+              const targetId =
+                location && w.locationIds[0] === location.id && w.locationIds[1]
+                  ? w.locationIds[1]
+                  : w.locationIds[0];
+              return (
+                <li key={w.id} className={`warn-${w.severity}`}>
+                  <button
+                    type="button"
+                    className="warn-btn"
+                    onClick={() => onSelectLocation(targetId)}
+                  >
+                    {w.message}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

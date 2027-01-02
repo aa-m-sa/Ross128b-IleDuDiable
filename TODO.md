@@ -18,3 +18,22 @@
    - Lighting: warm M4V Ross 128 directional key light, cool blue Ross 128 b planetshine fill, lightweight `PMREM` environment map, and additive sprite glow for sun/nav beacons/shuttle RCS plumes (no heavy SSAO or multi-pass bloom; DPR capped at `1.25–1.5` for smooth 30–60 fps on older integrated GPUs).
    - Backdrop: 3D Ross 128 b planet limb sphere + Fresnel blue atmospheric rim shader + starfield.
    - Live animation: `2.0 RPM` ring rotation (supporting `Free` & `Ring` frames), optional slow TRRJ feathering preview, and animated shuttles executing `2.0 RPM` helical spin-match approaches inside the `165 m` clearance drum.
+
+---
+
+## UX & Polish Backlog (Tracked from Code Review)
+
+- [ ] **Tab-aware `SVG` / `PNG` export in `TopBar`** ([App.tsx](src/App.tsx), [TopBar.tsx](src/components/TopBar.tsx))
+  - Currently `SVG` / `PNG` export buttons silently no-op outside the `Hybrid` tab because `unrolledSvgRef.current` is only mounted on `Hybrid`.
+  - Disable `SVG`/`PNG` with a clear tooltip when unavailable, or support capturing the active 3D WebGL canvas for `PNG` export on `Ortho 3D` and `Orbit 3D`.
+- [ ] **Index & Inspector sidebar toggle buttons available on all tabs** ([App.tsx](src/App.tsx))
+  - Move `Hide Index` / `Hide Inspector` controls out of the `Hybrid`-only `stage-options` bar so users can collapse or restore sidebars directly on `3D Orthographic Focus`, `Orbit 3D`, and `CSV Table`.
+- [ ] **Standard keyboard shortcuts (`Ctrl+Y` Redo & `Escape` to deselect)** ([App.tsx](src/App.tsx))
+  - Add `Ctrl/Cmd+Y` for Redo (alongside `Ctrl+Shift+Z`) and `Escape` to clear `selectedLocationId` when no text field or lightbox is focused.
+- [ ] **Orbit 3D polish items** ([Orbit3DView.tsx](src/components/Orbit3DView.tsx))
+  - Rebuild/update CSV-driven D4 skylights live if Deck-4 atriums/open spaces are edited while the `Orbit 3D` tab is open.
+  - Persist the `Sun` azimuth slider angle (`sunAngleDeg`) across tab switches (or in `localStorage`).
+  - Add fallback selection highlights for `zone: 'spoke'` and `zone: 'hub'` locations (currently `ring` and `transfer_ring` are highlighted).
+- [ ] **Clarify or sync TopBar `Legend` spotlight filter vs `LocationIndexSidebar` type dropdown** ([App.tsx](src/App.tsx), [LocationIndexSidebar.tsx](src/components/LocationIndexSidebar.tsx))
+  - Decide whether selecting a type in the TopBar Legend should also filter/badge the Index sidebar or explicitly label them as independent spotlight vs list filters.
+

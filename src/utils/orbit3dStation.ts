@@ -20,17 +20,36 @@ export interface OrbitStationRig {
     materials: THREE.Material[];
     textures: THREE.Texture[];
   };
+  /** Cancels any pending texture load waiters and disposes all GPU geometries, InstancedMeshes, materials, and cloned/canvas textures */
+  dispose: () => void;
 }
 
-export const ORBIT_RING_R_OUT = 22.4; // 224.0 m (true spec: 223.55 m)
-export const ORBIT_RING_R_IN = 20.4;  // 204.0 m (true 1:1 hull depth: 18 m decks + ~2 m bulk shield)
-export const ORBIT_RING_WIDTH = 7.4;  // 74.0 m (true 1:1 axial width: 6 lanes)
-export const ORBIT_TRANSFER_R = 3.15; // ~31.5 m (true spec: 30.0 m radius)
+// Rev. 4.1 Exterior Armored Envelope (1 unit = 10 m):
+// - Habitable D1-D4 core: R = 20.56..22.36 (447.1 m D1 dia = exact 1.00 g at 2.00 RPM), W = 7.4 (74 m)
+// - Outer D0 bilge (2.5 m) + outer bulk shield (2.5 m) + beveled exoskeleton keel (3.44 m) -> R_OUT = 23.2 (464.0 m ext. dia)
+// - Inner roof/skylight plane (2.2 m) + Partial D5 48-bay coffered gallery (7.36 m) -> R_IN = 19.6 (392.0 m inner rim)
+// - Total exterior cross-section: 36.0 m radial × 80.0 m axial (48 chunky flat-beveled modular hull segments!)
+export const ORBIT_RING_R_OUT = 23.2;
+export const ORBIT_RING_R_IN = 19.6;
+export const ORBIT_RING_HAB_R_OUT = 22.36;
+export const ORBIT_RING_HAB_R_IN = 20.56;
+export const ORBIT_RING_COFFER_FLOOR_R = 20.34;
+export const ORBIT_RING_WIDTH = 8.0;
+export const ORBIT_RING_INTERIOR_WIDTH = 7.4;
+export const ORBIT_TRANSFER_R = 3.25;
+export const ORBIT_TRANSFER_X = 4.8;
+export const ORBIT_TRANSFER_AIRLOCK_X = 5.45;
 
 /**
  * Helper to create a soft radial glow texture (for sun halo, nav strobes, skylights, tram lights, plumes).
  */
-export function createSoftGlowTexture(innerRgba: string, midRgba: string): THREE.CanvasTexture {
+export function createSoftGlowTexture(innerRgba: string, midRgba: string): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([255, 255, 255, 255]);
+    const fallback = new THREE.DataTexture(data, 1, 1);
+    fallback.needsUpdate = true;
+    return fallback;
+  }
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -51,10 +70,18 @@ export function createSoftGlowTexture(innerRgba: string, midRgba: string): THREE
   return tex;
 }
 
+export interface SpaceEnvironmentHandle {
+  texture: THREE.Texture;
+  dispose: () => void;
+}
+
 /**
- * Lightweight high-contrast procedural space reflection environment via PMREMGenerator.
+ * White-balanced procedural space reflection environment via PMREMGenerator:
+ * crisp neutral-white solar specular highlights + cool steel-blue Ross 128 b planetshine bounce
+ * (eliminates yellow/sepia ACES color cast on silver-white titanium hulls).
+ * Returns both the texture and a `dispose()` handle that frees the underlying WebGLRenderTarget.
  */
-export function createSpaceEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+export function createSpaceEnvironment(renderer: THREE.WebGLRenderer): SpaceEnvironmentHandle {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
 
@@ -73,15 +100,15 @@ export function createSpaceEnvironment(renderer: THREE.WebGLRenderer): THREE.Tex
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
-        vec3 col = vec3(0.005, 0.008, 0.015);
-        // Cool Ross 128 b planetshine bounce from below (-Y)
-        float planet = smoothstep(-0.12, -0.92, d.y);
-        col += vec3(0.09, 0.22, 0.45) * planet * 0.85;
-        // Sharp warm M4V Ross 128 3/4 rim solar reflection
+        vec3 col = vec3(0.006, 0.010, 0.018);
+        // Cool steel-blue Ross 128 b planetshine bounce from below (-Y)
+        float planet = smoothstep(-0.10, -0.90, d.y);
+        col += vec3(0.14, 0.28, 0.54) * planet * 0.95;
+        // White-balanced crisp solar reflection highlight (slight warm rim only at core)
         vec3 sunDir = normalize(vec3(0.76, 0.44, -0.48));
         float sunDot = max(0.0, dot(d, sunDir));
-        col += vec3(1.0, 0.65, 0.36) * pow(sunDot, 16.0) * 1.4;
-        col += vec3(1.0, 0.90, 0.74) * pow(sunDot, 180.0) * 8.5;
+        col += vec3(0.98, 0.95, 0.92) * pow(sunDot, 20.0) * 1.3;
+        col += vec3(1.0, 0.97, 0.92) * pow(sunDot, 180.0) * 7.5;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -92,7 +119,119 @@ export function createSpaceEnvironment(renderer: THREE.WebGLRenderer): THREE.Tex
   skyGeo.dispose();
   skyMat.dispose();
   pmrem.dispose();
-  return rt.texture;
+  return {
+    texture: rt.texture,
+    dispose: () => rt.dispose(),
+  };
+}
+
+/**
+ * Builds ONE chunky, flat-beveled Rev. 4.1 modular habitat ring segment (1/48th of the ring,
+ * spanning ~91.5% of a 7.5° sector so adjacent segments leave deep 2.4 m recessed shadow joints).
+ * Features flat-beveled Stellar (+X) & Boom (-X) sidewalls with true radial UVs, chunky beveled
+ * outer keel cap, and Partial-D5 coffered inner-gallery shoulders framing the 46 m central bay.
+ */
+function createRingModuleGeometry(
+  rOut: number,
+  rIn: number,
+  rCofferFloor: number,
+  width: number,
+  cofferHalfW: number,
+  halfArcRad: number
+): THREE.BufferGeometry {
+  const hw = width / 2;
+  const ch = 0.28; // crisp 2.8 m 45° armor corner chamfer
+  const cw = cofferHalfW;
+
+  // 12-vertex cross-section contour (CCW in (x, r) plane)
+  const profile: Array<[number, number]> = [
+    [hw - ch, rIn],
+    [cw, rIn],
+    [cw, rCofferFloor],
+    [-cw, rCofferFloor],
+    [-cw, rIn],
+    [-hw + ch, rIn],
+    [-hw, rIn + ch],
+    [-hw, rOut - ch],
+    [-hw + ch, rOut],
+    [hw - ch, rOut],
+    [hw, rOut - ch],
+    [hw, rIn + ch],
+  ];
+
+  const pt = (x: number, r: number, a: number): [number, number, number] => [
+    x,
+    -Math.cos(a) * r,
+    Math.sin(a) * r,
+  ];
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const addQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+    uv0: [number, number],
+    uv1: [number, number],
+    uv2: [number, number],
+    uv3: [number, number]
+  ) => {
+    const base = positions.length / 3;
+    positions.push(...p0, ...p1, ...p2, ...p3);
+    uvs.push(...uv0, ...uv1, ...uv2, ...uv3);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  // Perimeter faces (separate vertices per face for razor-sharp hard-surface bevel normals!)
+  const n = profile.length;
+  for (let i = 0; i < n; i++) {
+    const [x0, r0] = profile[i];
+    const [x1, r1] = profile[(i + 1) % n];
+    const q0 = pt(x0, r0, -halfArcRad);
+    const q1 = pt(x1, r1, -halfArcRad);
+    const q2 = pt(x1, r1, halfArcRad);
+    const q3 = pt(x0, r0, halfArcRad);
+
+    const isSidewall = Math.abs(x1 - x0) < 0.05;
+    if (isSidewall) {
+      // Radial UVs on Stellar (+X) & Boom (-X) faces so panel seams radiate cleanly from hub!
+      const u0 = (r0 - rIn) / (rOut - rIn);
+      const u1 = (r1 - rIn) / (rOut - rIn);
+      addQuad(q0, q1, q2, q3, [u0, 0.05], [u1, 0.05], [u1, 0.42], [u0, 0.42]);
+    } else {
+      const u0 = (x0 + hw) / width;
+      const u1 = (x1 + hw) / width;
+      addQuad(q0, q1, q2, q3, [u0, 0.05], [u1, 0.05], [u1, 0.42], [u0, 0.42]);
+    }
+  }
+
+  // Solid front & back radial end-cap bulkhead walls inside the deep inter-module expansion joints
+  const contour2D = profile.map(([x, r]) => new THREE.Vector2(x, r));
+  const capTris = THREE.ShapeUtils.triangulateShape(contour2D, []);
+  for (const [a, flip] of [
+    [-halfArcRad, false],
+    [halfArcRad, true],
+  ] as Array<[number, boolean]>) {
+    const base = positions.length / 3;
+    for (const [x, r] of profile) {
+      positions.push(...pt(x, r, a));
+      uvs.push((x + hw) / width, (r - rIn) / (rOut - rIn));
+    }
+    for (const [i0, i1, i2] of capTris) {
+      if (flip) indices.push(base + i0, base + i2, base + i1);
+      else indices.push(base + i0, base + i1, base + i2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /**
@@ -153,7 +292,8 @@ function createTaperedFinGeometry(
 /**
  * Converts a ring coordinate (sectorFloat 1..48, laneFloat 0..5, radius) into
  * `rotatingRing` local 3D coordinates (X = spin axis +Stellar/-Boom, Y/Z = ring plane,
- * Spoke A = +Y, Spoke B = +Z, Spoke C = -Y, Spoke D = -Z).
+ * matching Ortho3DView + AxialRingView handedness: Spoke A = -Y / 6 o'clock,
+ * Spoke B = +Z / 3 o'clock, Spoke C = +Y / 12 o'clock, Spoke D = -Z / 9 o'clock).
  */
 export function ringCoordToOrbitLocal(
   sectorFloat: number,
@@ -162,24 +302,127 @@ export function ringCoordToOrbitLocal(
   out: THREE.Vector3
 ): THREE.Vector3 {
   const phi = ((sectorFloat - 0.5) / SECTORS_COUNT) * Math.PI * 2;
-  const x = ORBIT_RING_WIDTH / 2 - (laneFloat + 0.5) * (ORBIT_RING_WIDTH / 6);
-  return out.set(x, Math.cos(phi) * radius, Math.sin(phi) * radius);
+  const x = ORBIT_RING_INTERIOR_WIDTH / 2 - (laneFloat + 0.5) * (ORBIT_RING_INTERIOR_WIDTH / 6);
+  return out.set(x, -Math.cos(phi) * radius, Math.sin(phi) * radius);
+}
+
+// Module-level texture cache so switching to Orbit 3D is instant and avoids redundant decodes
+const ORBIT_TEXTURE_FILES: Array<{ file: string; isColor: boolean }> = [
+  { file: 'ring_hull_color.jpg', isColor: true },
+  { file: 'ring_hull_normal.jpg', isColor: false },
+  { file: 'ring_hull_roughness.jpg', isColor: false },
+  { file: 'ring_hull_emissive.jpg', isColor: true },
+  { file: 'hull_white_color.jpg', isColor: true },
+  { file: 'hull_white_normal.jpg', isColor: false },
+  { file: 'hull_white_roughness.jpg', isColor: false },
+  { file: 'hull_dark_color.jpg', isColor: true },
+  { file: 'hull_dark_normal.jpg', isColor: false },
+  { file: 'hull_dark_roughness.jpg', isColor: false },
+  { file: 'rad_loop2_color.jpg', isColor: true },
+  { file: 'rad_loop2_normal.jpg', isColor: false },
+  { file: 'rad_loop2_roughness.jpg', isColor: false },
+  { file: 'rad_loop1_color.jpg', isColor: true },
+  { file: 'rad_loop1_normal.jpg', isColor: false },
+  { file: 'rad_loop1_roughness.jpg', isColor: false },
+  { file: 'rad_loop3_color.jpg', isColor: true },
+  { file: 'rad_loop3_normal.jpg', isColor: false },
+  { file: 'rad_loop3_emissive.jpg', isColor: true },
+  { file: 'skylight_pane.jpg', isColor: true },
+  { file: 'ross128b_surface.jpg', isColor: true },
+  { file: 'ross128b_roughness.jpg', isColor: false },
+];
+
+const sharedTexLoader = new THREE.TextureLoader();
+const sharedTexCache = new Map<string, THREE.Texture>();
+const sharedTexLoaded = new Set<string>();
+const sharedTexWaiters = new Map<string, Set<() => void>>();
+
+function getCachedTexture(
+  url: string,
+  isColor: boolean,
+  onLoad?: () => void,
+  registerCancel?: (cancel: () => void) => void
+): THREE.Texture {
+  const existing = sharedTexCache.get(url);
+  if (existing) {
+    if (onLoad) {
+      if (sharedTexLoaded.has(url)) {
+        onLoad();
+      } else {
+        let set = sharedTexWaiters.get(url);
+        if (!set) {
+          set = new Set();
+          sharedTexWaiters.set(url, set);
+        }
+        set.add(onLoad);
+        registerCancel?.(() => set?.delete(onLoad));
+      }
+    }
+    return existing;
+  }
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([200, 200, 200, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    sharedTexCache.set(url, tex);
+    sharedTexLoaded.add(url);
+    onLoad?.();
+    return tex;
+  }
+  if (onLoad) {
+    const set = new Set<() => void>([onLoad]);
+    sharedTexWaiters.set(url, set);
+    registerCancel?.(() => set.delete(onLoad));
+  }
+  const tex = sharedTexLoader.load(url, () => {
+    sharedTexLoaded.add(url);
+    const waiters = sharedTexWaiters.get(url);
+    if (waiters) {
+      waiters.forEach((fn) => fn());
+      waiters.clear();
+      sharedTexWaiters.delete(url);
+    }
+  });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+  sharedTexCache.set(url, tex);
+  return tex;
 }
 
 /**
- * Builds the Rev. 4 Synthesis 3D exterior station model at true 1:1 physical scale
- * (447.1 m dia x 74 m wide x 20 m exterior hull depth, 30 m Transfer Ring, 1,850 m axial length),
- * complete with CSV-driven D4 Skylight glows, live outer-rim tram tracker lights, pulsing docking
- * strobes, cryo-sphere support cradles, twin transfer shuttles, and a boom orbital tug.
+ * Preloads all Orbit 3D PBR textures into the shared cache in the background
+ * so switching into the Orbit 3D tab renders immediately with zero pop-in.
+ */
+export function preloadOrbitTextures(textureBaseUrl = './textures/station'): void {
+  for (const entry of ORBIT_TEXTURE_FILES) {
+    getCachedTexture(`${textureBaseUrl}/${entry.file}`, entry.isColor);
+  }
+}
+
+/**
+ * Builds the Rev. 4 Synthesis 3D exterior station model with substantial armored habitat ring,
+ * white-balanced cool silver-white titanium & gunmetal steel PBR materials, skeletal truss bays
+ * (zero plain dark boxes), framed & mullioned CSV-driven D4 skylights, live outer-rim tram lights,
+ * quad external coolant trunks, and bright hub bearing + spoke socket collars.
  */
 export function buildOrbitStationRig(
   locations: StationLocation[],
-  textureBaseUrl = './textures/station'
+  textureBaseUrl = './textures/station',
+  onTextureLoad?: () => void
 ): OrbitStationRig {
   const disposables = {
     geometries: [] as THREE.BufferGeometry[],
     materials: [] as THREE.Material[],
     textures: [] as THREE.Texture[],
+  };
+  const cancelWaiters: Array<() => void> = [];
+  const registerCancel = (fn: () => void) => {
+    cancelWaiters.push(fn);
   };
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.geometries.push(g);
@@ -195,38 +438,55 @@ export function buildOrbitStationRig(
     return obj;
   };
 
-  const loader = new THREE.TextureLoader();
   const loadTex = (
     file: string,
     repeatX = 1,
     repeatY = 1,
-    isColor = false
+    isColor = false,
+    clamp = false
   ): THREE.Texture => {
-    const tex = loader.load(`${textureBaseUrl}/${file}`);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeatX, repeatY);
-    tex.anisotropy = 4;
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-    disposables.textures.push(tex);
-    return tex;
+    const url = `${textureBaseUrl}/${file}`;
+    const needsClone = repeatX !== 1 || repeatY !== 1 || clamp;
+    if (!needsClone) {
+      return getCachedTexture(url, isColor, onTextureLoad, registerCancel);
+    }
+    let cloned: THREE.Texture | null = null;
+    const base = getCachedTexture(
+      url,
+      isColor,
+      () => {
+        if (cloned) {
+          cloned.source = base.source;
+          cloned.needsUpdate = true;
+        }
+        onTextureLoad?.();
+      },
+      registerCancel
+    );
+    cloned = base.clone();
+    cloned.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    cloned.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    cloned.repeat.set(repeatX, repeatY);
+    cloned.needsUpdate = true;
+    disposables.textures.push(cloned);
+    return cloned;
   };
 
   // =========================================================================
-  // HIGH-CONTRAST PBR MATERIALS (CC0 + Procedural Maps)
+  // WHITE-BALANCED AEROSPACE PBR MATERIALS
   // =========================================================================
   const ringHullMat = trackMat(
     new THREE.MeshStandardMaterial({
-      map: loadTex('ring_hull_color.jpg', 12, 2, true),
-      normalMap: loadTex('ring_hull_normal.jpg', 12, 2, false),
-      normalScale: new THREE.Vector2(1.45, 1.45),
-      roughnessMap: loadTex('ring_hull_roughness.jpg', 12, 2, false),
-      emissiveMap: loadTex('ring_hull_emissive.jpg', 12, 2, true),
-      emissive: new THREE.Color(0xffdfa8),
-      emissiveIntensity: 0.78,
-      metalness: 0.42,
-      roughness: 0.68,
-      envMapIntensity: 0.9,
+      map: loadTex('ring_hull_color.jpg', 1, 1, true),
+      normalMap: loadTex('ring_hull_normal.jpg', 1, 1, false),
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: loadTex('ring_hull_roughness.jpg', 1, 1, false),
+      emissiveMap: loadTex('ring_hull_emissive.jpg', 1, 1, true),
+      emissive: new THREE.Color(0xfff0d4),
+      emissiveIntensity: 0.48,
+      metalness: 0.22,
+      roughness: 0.56,
+      envMapIntensity: 0.95,
     })
   );
 
@@ -234,11 +494,11 @@ export function buildOrbitStationRig(
     new THREE.MeshStandardMaterial({
       map: loadTex('hull_white_color.jpg', 2, 2, true),
       normalMap: loadTex('hull_white_normal.jpg', 2, 2, false),
-      normalScale: new THREE.Vector2(1.15, 1.15),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: loadTex('hull_white_roughness.jpg', 2, 2, false),
-      metalness: 0.36,
-      roughness: 0.62,
-      envMapIntensity: 0.85,
+      metalness: 0.22,
+      roughness: 0.52,
+      envMapIntensity: 0.95,
     })
   );
 
@@ -246,42 +506,43 @@ export function buildOrbitStationRig(
     new THREE.MeshStandardMaterial({
       map: loadTex('hull_white_color.jpg', 2, 1, true),
       normalMap: loadTex('hull_white_normal.jpg', 2, 1, false),
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.35, 0.35),
       roughnessMap: loadTex('hull_white_roughness.jpg', 2, 1, false),
-      color: new THREE.Color(0xe6ecf4),
-      metalness: 0.28,
-      roughness: 0.44,
-      envMapIntensity: 0.95,
+      color: new THREE.Color(0xf0f4fa),
+      metalness: 0.22,
+      roughness: 0.40,
+      envMapIntensity: 1.0,
     })
   );
 
+  // Lifted weathered gunmetal steel (metallic speculars remain legible instead of pitch-black!)
   const darkHullMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: loadTex('hull_dark_color.jpg', 2, 2, true),
       normalMap: loadTex('hull_dark_normal.jpg', 2, 2, false),
-      normalScale: new THREE.Vector2(1.2, 1.2),
+      normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: loadTex('hull_dark_roughness.jpg', 2, 2, false),
-      metalness: 0.68,
-      roughness: 0.52,
-      envMapIntensity: 1.0,
+      metalness: 0.58,
+      roughness: 0.48,
+      envMapIntensity: 1.15,
     })
   );
 
   const trussMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0x8e98a6),
-      roughness: 0.42,
-      metalness: 0.78,
-      envMapIntensity: 1.1,
+      color: new THREE.Color(0xa6b1bf),
+      roughness: 0.38,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
     })
   );
 
   const finFrameMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xa6b0be),
-      roughness: 0.36,
-      metalness: 0.82,
-      envMapIntensity: 1.2,
+      color: new THREE.Color(0xd0d8e4),
+      roughness: 0.30,
+      metalness: 0.68,
+      envMapIntensity: 1.25,
     })
   );
 
@@ -289,10 +550,10 @@ export function buildOrbitStationRig(
     new THREE.MeshStandardMaterial({
       map: loadTex('rad_loop2_color.jpg', 3, 5, true),
       normalMap: loadTex('rad_loop2_normal.jpg', 3, 5, false),
-      normalScale: new THREE.Vector2(1.35, 1.35),
+      normalScale: new THREE.Vector2(1.3, 1.3),
       roughnessMap: loadTex('rad_loop2_roughness.jpg', 3, 5, false),
-      metalness: 0.58,
-      roughness: 0.52,
+      metalness: 0.44,
+      roughness: 0.46,
       envMapIntensity: 1.15,
     })
   );
@@ -301,11 +562,11 @@ export function buildOrbitStationRig(
     new THREE.MeshStandardMaterial({
       map: loadTex('rad_loop1_color.jpg', 2, 5, true),
       normalMap: loadTex('rad_loop1_normal.jpg', 2, 5, false),
-      normalScale: new THREE.Vector2(1.25, 1.25),
+      normalScale: new THREE.Vector2(1.15, 1.15),
       roughnessMap: loadTex('rad_loop1_roughness.jpg', 2, 5, false),
-      metalness: 0.52,
-      roughness: 0.38,
-      envMapIntensity: 1.15,
+      metalness: 0.24,
+      roughness: 0.42,
+      envMapIntensity: 1.05,
     })
   );
 
@@ -313,26 +574,32 @@ export function buildOrbitStationRig(
     new THREE.MeshStandardMaterial({
       map: loadTex('rad_loop3_color.jpg', 4, 2, true),
       normalMap: loadTex('rad_loop3_normal.jpg', 4, 2, false),
-      normalScale: new THREE.Vector2(1.2, 1.2),
+      normalScale: new THREE.Vector2(1.15, 1.15),
       emissiveMap: loadTex('rad_loop3_emissive.jpg', 4, 1, true),
-      emissive: new THREE.Color(0x9a3418),
-      emissiveIntensity: 0.28,
-      metalness: 0.56,
-      roughness: 0.58,
-      envMapIntensity: 0.9,
+      emissive: new THREE.Color(0x8c3418),
+      emissiveIntensity: 0.16,
+      metalness: 0.46,
+      roughness: 0.48,
+      envMapIntensity: 1.15,
     })
   );
 
+  // Framed, mullioned D4 skylight glass material (replaces flat white sticker slabs!)
+  const skylightTex = loadTex('skylight_pane.jpg', 1, 1, true, true);
   const skylightMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0xffebd0),
+    new THREE.MeshStandardMaterial({
+      map: skylightTex,
+      emissiveMap: skylightTex,
+      emissive: new THREE.Color(0xffe8c2),
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+      metalness: 0.2,
     })
   );
 
-  // Shared micro-light glow textures
   const redGlowTex = createSoftGlowTexture('rgba(255, 95, 70, 1.0)', 'rgba(255, 35, 15, 0.38)');
   const cyanGlowTex = createSoftGlowTexture('rgba(130, 235, 255, 1.0)', 'rgba(40, 185, 255, 0.35)');
-  const warmGlowTex = createSoftGlowTexture('rgba(255, 224, 168, 0.95)', 'rgba(255, 175, 85, 0.28)');
+  const warmGlowTex = createSoftGlowTexture('rgba(255, 230, 185, 0.82)', 'rgba(255, 188, 105, 0.22)');
   const amberGlowTex = createSoftGlowTexture('rgba(255, 185, 70, 1.0)', 'rgba(255, 120, 20, 0.35)');
   disposables.textures.push(redGlowTex, cyanGlowTex, warmGlowTex, amberGlowTex);
 
@@ -368,7 +635,7 @@ export function buildOrbitStationRig(
   root.add(rotatingRing, despunCore, trrjMast);
 
   // =========================================================================
-  // INSTANCED STRUT COLLECTOR (batches 1,800+ beams, cradles & antennas into 3 draw calls!)
+  // INSTANCED STRUT COLLECTOR (batches 2,000+ trusses, pipes, cradles & cages into 3 draw calls!)
   // =========================================================================
   interface StrutDef {
     a: THREE.Vector3;
@@ -413,6 +680,40 @@ export function buildOrbitStationRig(
         }
       }
     };
+    const addBoxTrussZ = (
+      cx: number,
+      cy: number,
+      z0: number,
+      z1: number,
+      hx: number,
+      hy: number,
+      bays: number,
+      thick = 0.11
+    ) => {
+      for (const sx of [-hx, hx]) {
+        for (const sy of [-hy, hy]) {
+          add(cx + sx, cy + sy, z0, cx + sx, cy + sy, z1, thick * 1.25);
+        }
+      }
+      for (let i = 0; i <= bays; i++) {
+        const z = z0 + ((z1 - z0) * i) / bays;
+        add(cx - hx, cy - hy, z, cx + hx, cy - hy, z, thick);
+        add(cx + hx, cy - hy, z, cx + hx, cy + hy, z, thick);
+        add(cx + hx, cy + hy, z, cx - hx, cy + hy, z, thick);
+        add(cx - hx, cy + hy, z, cx - hx, cy - hy, z, thick);
+        if (i < bays) {
+          const zn = z0 + ((z1 - z0) * (i + 1)) / bays;
+          for (const sy of [-hy, hy]) {
+            add(cx - hx, cy + sy, z, cx + hx, cy + sy, zn, thick * 0.8);
+            add(cx + hx, cy + sy, z, cx - hx, cy + sy, zn, thick * 0.8);
+          }
+          for (const sx of [-hx, hx]) {
+            add(cx + sx, cy - hy, z, cx + sx, cy + hy, zn, thick * 0.8);
+            add(cx + sx, cy + hy, z, cx + sx, cy - hy, zn, thick * 0.8);
+          }
+        }
+      }
+    };
     const buildMesh = (target: THREE.Group) => {
       if (list.length === 0) return;
       const geo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
@@ -434,14 +735,14 @@ export function buildOrbitStationRig(
       inst.instanceMatrix.needsUpdate = true;
       target.add(inst);
     };
-    return { add, addBoxTrussX, buildMesh };
+    return { add, addBoxTrussX, addBoxTrussZ, buildMesh };
   };
 
   const ringStruts = makeStrutCollector(trussMat);
   const despunStruts = makeStrutCollector(trussMat);
   const trrjStruts = makeStrutCollector(finFrameMat);
 
-  /** Banded cryo-sphere + optional anchor strut tying it solidly into its parent truss/core. */
+  /** Banded cryo-sphere + optional anchor pipe cradle tying it solidly into parent structure. */
   const sphereBaseGeo = trackGeo(new THREE.SphereGeometry(1, 18, 14));
   const bandBaseGeo = trackGeo(new THREE.TorusGeometry(1.02, 0.055, 6, 20));
   const addBandedCryoSphere = (
@@ -464,7 +765,6 @@ export function buildOrbitStationRig(
     parent.add(grp);
 
     if (strutTarget && anchor) {
-      // Twin diagonal cradle struts + central propellant manifold pipe into main spine
       strutTarget.add(x, y, z, anchor[0], anchor[1], anchor[2], Math.max(0.16, radius * 0.14));
       strutTarget.add(x - radius * 0.55, y, z, anchor[0] - radius * 0.35, anchor[1], anchor[2], 0.11);
       strutTarget.add(x + radius * 0.55, y, z, anchor[0] + radius * 0.35, anchor[1], anchor[2], 0.11);
@@ -503,11 +803,24 @@ export function buildOrbitStationRig(
 
     for (const cx of [-L * 0.22, -L * 0.10, L * 0.22]) {
       const collar = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(R * 1.03, R * 0.08, 6, 18)).rotateY(Math.PI / 2),
+        trackGeo(new THREE.TorusGeometry(R * 1.03, R * 0.075, 6, 18)).rotateY(Math.PI / 2),
         darkHullMat
       );
       collar.position.x = cx;
       ship.add(collar);
+    }
+
+    // 4 longitudinal spine conduit rails along the spacecraft barrel
+    const railGeo = trackGeo(new THREE.BoxGeometry(L * 0.52, R * 0.11, R * 0.11));
+    for (const [ry, rz] of [
+      [R * 0.96, 0],
+      [-R * 0.96, 0],
+      [0, R * 0.96],
+      [0, -R * 0.96],
+    ]) {
+      const rail = new THREE.Mesh(railGeo, darkHullMat);
+      rail.position.set(-L * 0.02, ry, rz);
+      ship.add(rail);
     }
 
     for (let k = 0; k < 6; k++) {
@@ -517,84 +830,138 @@ export function buildOrbitStationRig(
     return ship;
   };
 
-  const TAN_CONE = Math.tan((13.3 * Math.PI) / 180);
+  const TAN_CONE = Math.tan((13.7 * Math.PI) / 180);
 
   // =========================================================================
-  // 1. ROTATING HABITAT RING (True 1:1: 447.1 m dia x 74 m wide x 20 m exterior depth),
-  //    SPOKES A–D, SPOKE-D LOWER-G INDUSTRY, 30 m TRANSFER RING, CSV SKYLIGHTS & TRAM LIGHTS
+  // 1. REV. 4.1 ARMORED HABITAT RING (R_OUT=23.2, R_IN=19.6, W=8.0 -> 36 m × 80 m):
+  //    48 CHUNKY FLAT-BEVELED MODULAR HULL SEGMENTS, DEEP INTER-MODULE JOINTS,
+  //    48-BAY COFFERED PARTIAL-D5 GALLERY, RECESSED CSV D4 SKYLIGHTS & SPOKE SOCKETS
   // =========================================================================
   {
     const R_OUT = ORBIT_RING_R_OUT;
     const R_IN = ORBIT_RING_R_IN;
+    const R_COFFER = ORBIT_RING_COFFER_FLOOR_R;
     const W = ORBIT_RING_WIDTH;
+    const COFFER_HW = 2.3; // 46 m wide central coffer bay (17 m Partial-D5 utility shoulders per side!)
+    const sectorArc = (Math.PI * 2) / SECTORS_COUNT;
 
-    const ringProfile = [
-      new THREE.Vector2(R_IN + 0.12, -W / 2 + 0.3),
-      new THREE.Vector2(R_IN + 0.45, -W / 2),
-      new THREE.Vector2(R_OUT - 0.45, -W / 2),
-      new THREE.Vector2(R_OUT, -W / 2 + 0.32),
-      new THREE.Vector2(R_OUT, -W * 0.18),
-      new THREE.Vector2(R_OUT - 0.16, -W * 0.15),
-      new THREE.Vector2(R_OUT - 0.16, W * 0.15),
-      new THREE.Vector2(R_OUT, W * 0.18),
-      new THREE.Vector2(R_OUT, W / 2 - 0.32),
-      new THREE.Vector2(R_OUT - 0.45, W / 2),
-      new THREE.Vector2(R_IN + 0.45, W / 2),
-      new THREE.Vector2(R_IN + 0.12, W / 2 - 0.3),
-      new THREE.Vector2(R_IN + 0.12, W * 0.24),
-      new THREE.Vector2(R_IN + 0.34, W * 0.20),
-      new THREE.Vector2(R_IN + 0.34, -W * 0.20),
-      new THREE.Vector2(R_IN + 0.12, -W * 0.24),
-      new THREE.Vector2(R_IN + 0.12, -W / 2 + 0.3),
+    // 1A. Recessed dark gunmetal structural spine core underneath the 48 modules (forms deep 2.4 m shadowed joints + coffer bay floors!)
+    const coreW = W - 0.34;
+    const coreProfile = [
+      new THREE.Vector2(R_IN + 0.18, -coreW / 2),
+      new THREE.Vector2(R_OUT - 0.28, -coreW / 2),
+      new THREE.Vector2(R_OUT - 0.28, coreW / 2),
+      new THREE.Vector2(R_IN + 0.18, coreW / 2),
+      new THREE.Vector2(R_IN + 0.18, COFFER_HW - 0.04),
+      new THREE.Vector2(R_COFFER + 0.04, COFFER_HW - 0.04),
+      new THREE.Vector2(R_COFFER + 0.04, -COFFER_HW + 0.04),
+      new THREE.Vector2(R_IN + 0.18, -COFFER_HW + 0.04),
+      new THREE.Vector2(R_IN + 0.18, -coreW / 2),
     ];
-    const ringGeo = trackGeo(new THREE.LatheGeometry(ringProfile, 96));
-    ringGeo.rotateZ(-Math.PI / 2);
-    rotatingRing.add(enableShadow(new THREE.Mesh(ringGeo, ringHullMat)));
+    const coreGeo = trackGeo(new THREE.LatheGeometry(coreProfile, 96));
+    coreGeo.rotateZ(-Math.PI / 2);
+    rotatingRing.add(enableShadow(new THREE.Mesh(coreGeo, darkHullMat)));
 
-    // 48 sleek exterior bulkhead rib collars + low-profile flush outer-hull hatches (toned down!)
-    const ribGeo = trackGeo(new THREE.BoxGeometry(W + 0.16, 0.24, 2.12));
-    const ribInst = enableShadow(new THREE.InstancedMesh(ribGeo, darkHullMat, 48), true, true);
-    const hatchGeo = trackGeo(new THREE.BoxGeometry(1.5, 0.4, 0.16));
-    const hatchInst = enableShadow(new THREE.InstancedMesh(hatchGeo, whiteHullMat, 48), true, true);
+    // 1B. 48 Chunky Flat-Beveled Modular Hull Segments (1 single InstancedMesh draw call, aligned 1:1 to Sectors 01..48!)
+    const modGeo = trackGeo(
+      createRingModuleGeometry(R_OUT, R_IN, R_COFFER, W, COFFER_HW, sectorArc * 0.458)
+    );
+    const modInst = enableShadow(new THREE.InstancedMesh(modGeo, ringHullMat, SECTORS_COUNT), true, true);
+    modInst.name = 'habitat-ring-48-modules';
+
+    // 1C. 48 Uniform Coffer Cross-Bulkhead Arches + Recessed Coffer Floor Ribs + Selective Flush Sidewall Utility Recesses
+    const cofferArchGeo = trackGeo(new THREE.BoxGeometry(COFFER_HW * 2 + 0.14, R_COFFER - R_IN + 0.08, 0.36));
+    const cofferArchInst = enableShadow(new THREE.InstancedMesh(cofferArchGeo, whiteHullMat, SECTORS_COUNT), true, true);
+
+    const cofferFloorRibGeo = trackGeo(new THREE.BoxGeometry(COFFER_HW * 1.92, 0.14, 0.24));
+    const cofferFloorRibInst = enableShadow(
+      new THREE.InstancedMesh(cofferFloorRibGeo, darkHullMat, SECTORS_COUNT),
+      false,
+      true
+    );
+
+    // Selective flush dark equipment / airlock recesses on Stellar (+X) sidewall & outer rim (breaks repetition cleanly!)
+    const recessGeo = trackGeo(new THREE.BoxGeometry(0.14, 1.35, 1.15));
+    const recessInst = enableShadow(new THREE.InstancedMesh(recessGeo, darkHullMat, 32), false, true);
+    let recessCount = 0;
+
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < 48; i++) {
-      const a = (i / 48) * Math.PI * 2;
-      const rMid = (R_IN + R_OUT) / 2;
-      dummy.position.set(0, Math.cos(a) * rMid, Math.sin(a) * rMid);
-      dummy.rotation.set(a, 0, 0);
+    for (let i = 0; i < SECTORS_COUNT; i++) {
+      // Sector (i+1) center angle phi matches ringCoordToOrbitLocal(i + 1, ...)
+      const phiMid = ((i + 0.5) / SECTORS_COUNT) * Math.PI * 2;
+      dummy.position.set(0, 0, 0);
+      dummy.rotation.set(-phiMid, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      ribInst.setMatrixAt(i, dummy.matrix);
+      modInst.setMatrixAt(i, dummy.matrix);
 
-      // Flush, low-profile sensor/maintenance hatches (~0.8 m proud of armor)
-      const aOff = ((i + 0.5) / 48) * Math.PI * 2;
-      const xOff = ((i % 3) - 1) * 1.9;
-      dummy.position.set(xOff, Math.cos(aOff) * (R_OUT + 0.04), Math.sin(aOff) * (R_OUT + 0.04));
-      dummy.rotation.set(aOff, 0, 0);
-      dummy.scale.set(i % 2 === 0 ? 1.0 : 0.72, 1, 1);
+      // Coffer cross-bulkhead arch at sector seam i -> creates 48 crisp uniform deep inner gallery bays!
+      const phiSeam = (i / SECTORS_COUNT) * Math.PI * 2;
+      const rArch = (R_IN + R_COFFER) * 0.5;
+      dummy.position.set(0, -Math.cos(phiSeam) * rArch, Math.sin(phiSeam) * rArch);
+      dummy.rotation.set(-phiSeam, 0, 0);
+      dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      hatchInst.setMatrixAt(i, dummy.matrix);
+      cofferArchInst.setMatrixAt(i, dummy.matrix);
 
-      // Subtle slender telemetry whip antennas every 8 sectors (breaks silhouette cleanly!)
+      // Recessed dark architectural cross-rib at mid-bay floor (R_COFFER - 0.04)
+      dummy.position.set(0, -Math.cos(phiMid) * (R_COFFER - 0.04), Math.sin(phiMid) * (R_COFFER - 0.04));
+      dummy.rotation.set(-phiMid, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      cofferFloorRibInst.setMatrixAt(i, dummy.matrix);
+
+      // Varied recessed dark technical bays along the Stellar (+X) flat-beveled sidewall
+      if (i % 3 !== 1 && recessCount < 32) {
+        const rSlot = i % 2 === 0 ? (R_OUT + R_IN) * 0.5 + 0.35 : (R_OUT + R_IN) * 0.5 - 0.35;
+        dummy.position.set(W / 2 - 0.02, -Math.cos(phiMid) * rSlot, Math.sin(phiMid) * rSlot);
+        dummy.rotation.set(-phiMid, 0, 0);
+        dummy.scale.set(1, i % 4 === 0 ? 1.15 : 0.78, i % 5 === 0 ? 1.25 : 0.82);
+        dummy.updateMatrix();
+        recessInst.setMatrixAt(recessCount++, dummy.matrix);
+      }
+
       if (i % 8 === 0) {
-        const y0 = Math.cos(a) * R_OUT;
-        const z0 = Math.sin(a) * R_OUT;
-        const y1 = Math.cos(a) * (R_OUT + 1.15);
-        const z1 = Math.sin(a) * (R_OUT + 1.15);
-        ringStruts.add(W * 0.36, y0, z0, W * 0.36, y1, z1, 0.055);
+        ringStruts.add(
+          W * 0.36,
+          -Math.cos(phiSeam) * R_OUT,
+          Math.sin(phiSeam) * R_OUT,
+          W * 0.36,
+          -Math.cos(phiSeam) * (R_OUT + 1.05),
+          Math.sin(phiSeam) * (R_OUT + 1.05),
+          0.055
+        );
       }
     }
-    ribInst.instanceMatrix.needsUpdate = true;
-    hatchInst.instanceMatrix.needsUpdate = true;
-    rotatingRing.add(ribInst, hatchInst);
+    modInst.instanceMatrix.needsUpdate = true;
+    cofferArchInst.instanceMatrix.needsUpdate = true;
+    cofferFloorRibInst.instanceMatrix.needsUpdate = true;
+    recessInst.count = recessCount;
+    recessInst.instanceMatrix.needsUpdate = true;
+    rotatingRing.add(modInst, cofferArchInst, cofferFloorRibInst, recessInst);
 
-    // Subtle outer-rim Deck 1 Tramway telemetry track strip (Lane D on outer hull, r = R_OUT + 0.04)
+    // Twin continuous inner-rim Partial-D5 structural gallery girders + recessed coffer crane/service rails
+    for (const sx of [-1, 1]) {
+      const rimGirder = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(R_IN + 0.08, 0.11, 6, 96)).rotateY(Math.PI / 2),
+        darkHullMat
+      );
+      rimGirder.position.x = sx * (COFFER_HW - 0.04);
+      const floorRail = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(R_COFFER - 0.14, 0.06, 6, 96)).rotateY(Math.PI / 2),
+        trussMat
+      );
+      floorRail.position.x = sx * 1.12;
+      rotatingRing.add(rimGirder, floorRail);
+    }
+
+    // Subtle outer-rim Deck 1 Tramway telemetry track strip (Lane D on outer keel!)
     const tramTrackGeo = trackGeo(new THREE.TorusGeometry(R_OUT + 0.03, 0.045, 6, 96)).rotateY(Math.PI / 2);
     const tramTrack = new THREE.Mesh(tramTrackGeo, darkHullMat);
-    tramTrack.position.x = W / 2 - 3.5 * (W / 6); // Lane D centerline
+    tramTrack.position.x = ORBIT_RING_INTERIOR_WIDTH / 2 - 3.5 * (ORBIT_RING_INTERIOR_WIDTH / 6);
     rotatingRing.add(tramTrack);
 
-    // CSV-Driven Glowing D4 Skylights & Scenic Atriums on the Inner Ceiling (r = R_IN + 0.16)
+    // CSV-Driven FRAMED & MULLIONED D4 Skylights recessed at the bottom of the matching Coffer Bays (R = R_COFFER!)
     const skylightLocs = locations.filter(
       (l) =>
         l.zone === 'ring' &&
@@ -604,75 +971,124 @@ export function buildOrbitStationRig(
         (isOpenSpace(l) || l.layer === 'atrium')
     );
     const tmpPos = new THREE.Vector3();
-    const skyPanelGeo = trackGeo(new THREE.BoxGeometry(1, 0.12, 1));
+    const skyGlassGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+    skyGlassGeo.rotateX(Math.PI / 2); // face radially inward (+Y at phi=0 after Rx(π - phi))
+    const skyFrameGeo = trackGeo(new THREE.BoxGeometry(1, 0.16, 1));
+
     for (const loc of skylightLocs) {
       const secs = expandSectors(loc.sectorStart, loc.sectorEnd);
       const lanes = expandLanes(loc.laneStart, loc.laneEnd);
       if (secs.length === 0 || lanes.length === 0) continue;
       const laneLo = laneIndex(lanes[0]);
       const laneHi = laneIndex(lanes[lanes.length - 1]);
-      const midLane = (laneLo + laneHi) / 2;
-      const laneSpanW = Math.max(0.75, (laneHi - laneLo + 1) * (W / 6) * 0.72);
+      // Clamp skylight axial bounds cleanly inside the 46 m coffer bay width (±2.12)
+      const laneW = ORBIT_RING_INTERIOR_WIDTH / 6;
+      const rawXHi = ORBIT_RING_INTERIOR_WIDTH / 2 - laneLo * laneW;
+      const rawXLo = ORBIT_RING_INTERIOR_WIDTH / 2 - (laneHi + 1) * laneW;
+      const xLo = Math.max(-COFFER_HW + 0.18, rawXLo);
+      const xHi = Math.min(COFFER_HW - 0.18, rawXHi);
+      const midX = xHi > xLo + 0.35 ? (xLo + xHi) * 0.5 : Math.max(-COFFER_HW + 0.55, Math.min(COFFER_HW - 0.55, (rawXLo + rawXHi) * 0.5));
+      const spanW = xHi > xLo + 0.35 ? Math.max(0.76, (xHi - xLo) * 0.86) : 0.86;
       const isMajor = loc.id === 'admin-plaza-park' || secs.length >= 2;
 
       for (const sec of secs) {
         const phi = ((sec - 0.5) / SECTORS_COUNT) * Math.PI * 2;
-        ringCoordToOrbitLocal(sec, midLane, R_IN + 0.18, tmpPos);
-        const panel = new THREE.Mesh(skyPanelGeo, skylightMat);
-        panel.position.copy(tmpPos);
-        panel.rotation.set(phi, 0, 0);
-        panel.scale.set(laneSpanW, 1, 1.95);
-        rotatingRing.add(panel);
+        const rBezel = R_COFFER - 0.02;
+        const rPane = R_COFFER - 0.11;
+        const rHalo = R_COFFER - 0.36;
 
-        // Soft warm backlit glow halo visible from orbit!
+        // Dark metallic recessed bezel frame seated right on the coffer bay floor
+        tmpPos.set(midX, -Math.cos(phi) * rBezel, Math.sin(phi) * rBezel);
+        const bezel = new THREE.Mesh(skyFrameGeo, darkHullMat);
+        bezel.position.copy(tmpPos);
+        bezel.rotation.set(Math.PI - phi, 0, 0);
+        bezel.scale.set(spanW + 0.22, 1, 2.02);
+        rotatingRing.add(bezel);
+
+        // Mullioned glowing skylight pane flush inside bezel
+        tmpPos.set(midX, -Math.cos(phi) * rPane, Math.sin(phi) * rPane);
+        const pane = new THREE.Mesh(skyGlassGeo, skylightMat);
+        pane.position.copy(tmpPos);
+        pane.rotation.set(Math.PI - phi, 0, 0);
+        pane.scale.set(spanW, 1, 1.82);
+        rotatingRing.add(pane);
+
+        // Subtle warm recessed coffer-bay glow halo
         const glowSp = new THREE.Sprite(
           trackMat(
             new THREE.SpriteMaterial({
               map: warmGlowTex,
               transparent: true,
-              opacity: isMajor ? 0.82 : 0.62,
+              opacity: isMajor ? 0.42 : 0.30,
               blending: THREE.AdditiveBlending,
               depthWrite: false,
             })
           )
         );
-        ringCoordToOrbitLocal(sec, midLane, R_IN - 0.12, tmpPos);
+        tmpPos.set(midX, -Math.cos(phi) * rHalo, Math.sin(phi) * rHalo);
         glowSp.position.copy(tmpPos);
-        const gs = isMajor ? 3.2 : 2.2;
+        const gs = isMajor ? 2.6 : 1.9;
         glowSp.scale.set(gs, gs, 1);
         rotatingRing.add(glowSp);
       }
     }
 
-    // 30 m Transfer Ring (true 1:1 scale: r = 3.15 -> ~63 m dia) + 4 Spoke Dock Collars & Micro-Lights
-    const trGeo = trackGeo(new THREE.TorusGeometry(ORBIT_TRANSFER_R, 0.62, 14, 48)).rotateY(Math.PI / 2);
+    // 30 m Transfer Ring (crisp white-titanium torus + beveled cylindrical airlock collars!)
+    const trGeo = trackGeo(new THREE.TorusGeometry(ORBIT_TRANSFER_R, 0.58, 14, 48)).rotateY(Math.PI / 2);
     const trMesh = enableShadow(new THREE.Mesh(trGeo, whiteHullMat));
-    trMesh.position.set(4.8, 0, 0);
+    trMesh.position.set(ORBIT_TRANSFER_X, 0, 0);
     rotatingRing.add(trMesh);
 
     const trRim = new THREE.Mesh(
-      trackGeo(new THREE.TorusGeometry(ORBIT_TRANSFER_R + 0.62, 0.14, 8, 48)).rotateY(Math.PI / 2),
+      trackGeo(new THREE.TorusGeometry(ORBIT_TRANSFER_R + 0.58, 0.12, 8, 48)).rotateY(Math.PI / 2),
       darkHullMat
     );
-    trRim.position.set(4.8, 0, 0);
+    trRim.position.set(ORBIT_TRANSFER_X, 0, 0);
     rotatingRing.add(trRim);
 
-    // Stepped Central Hub Drum (x = -3.8..+4.4)
+    // Bright White-Titanium & Gunmetal Central Hub Bearing Housing (no longer a pitch-black drum!)
     const hubProfile = [
-      new THREE.Vector2(2.1, -3.8),
-      new THREE.Vector2(2.8, -3.4),
-      new THREE.Vector2(2.8, -1.5),
-      new THREE.Vector2(3.15, -1.3),
-      new THREE.Vector2(3.15, 1.3),
-      new THREE.Vector2(2.8, 1.5),
-      new THREE.Vector2(2.8, 3.8),
+      new THREE.Vector2(2.0, -3.9),
+      new THREE.Vector2(2.9, -3.4),
+      new THREE.Vector2(2.9, -1.6),
+      new THREE.Vector2(3.3, -1.4),
+      new THREE.Vector2(3.3, 1.4),
+      new THREE.Vector2(2.9, 1.6),
+      new THREE.Vector2(2.9, 3.8),
       new THREE.Vector2(2.2, 4.4),
     ];
     const hubGeo = trackGeo(new THREE.LatheGeometry(hubProfile, 28)).rotateZ(-Math.PI / 2);
-    rotatingRing.add(enableShadow(new THREE.Mesh(hubGeo, darkHullMat)));
+    rotatingRing.add(enableShadow(new THREE.Mesh(hubGeo, whiteHullMat)));
 
-    // 4 Open-Lattice Spokes (A=+Y, B=+Z, C=-Y, D=-Z) + Transfer Ring Shuttle Port Beacons
-    const spokeAngles = [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2];
+    // Gunmetal rotary bearing bands + concentric Stellar-facing axial docking bore on Hub
+    for (const hx of [-2.6, 0.0, 2.6]) {
+      const band = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(hx === 0 ? 3.35 : 2.95, 0.18, 8, 28)).rotateY(Math.PI / 2),
+        darkHullMat
+      );
+      band.position.x = hx;
+      rotatingRing.add(band);
+    }
+    const hubFaceRim = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(2.1, 0.22, 8, 24)).rotateY(Math.PI / 2),
+      darkHullMat
+    );
+    hubFaceRim.position.x = 4.42;
+    const hubBore = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(1.85, 1.85, 0.3, 24)).rotateZ(Math.PI / 2),
+      darkHullMat
+    );
+    hubBore.position.x = 4.3;
+    rotatingRing.add(hubFaceRim, hubBore);
+
+    // 4 Open-Lattice Spokes matching Ortho3DView / AxialRingView handedness (A=-Y, B=+Z, C=+Y, D=-Z)
+    const spokeAngles = [Math.PI, Math.PI / 2, 0, (3 * Math.PI) / 2];
+    const airlockGeo = trackGeo(new THREE.CylinderGeometry(0.62, 0.78, 1.35, 8)).rotateZ(Math.PI / 2);
+    const socketGeo = trackGeo(new THREE.CylinderGeometry(1.05, 1.35, 1.4, 8));
+    const ringSocketRecessGeo = trackGeo(new THREE.BoxGeometry(2.8, 0.9, 2.4));
+    const ringSocketFlangeGeo = trackGeo(new THREE.BoxGeometry(3.8, 0.55, 3.2));
+    const trLinkGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.32, ORBIT_TRANSFER_X - 0.5, 10)).rotateZ(Math.PI / 2);
+
     for (let si = 0; si < 4; si++) {
       const a = spokeAngles[si];
       const cy = Math.cos(a);
@@ -680,30 +1096,70 @@ export function buildOrbitStationRig(
       const py = -cz;
       const pz = cy;
       const isSpokeD = si === 3;
-      const hw = isSpokeD ? 0.92 : 0.62;
+      const hw = isSpokeD ? 0.94 : 0.64;
       const bays = 10;
-      const r0 = 2.8;
-      const r1 = R_IN + 0.15;
+      const r0 = 3.1;
+      const r1 = R_COFFER - 0.05;
 
-      const tubeGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.34, r1 - r0, 12));
+      // Radial Hub-to-Spoke mounting socket collar + Recessed Dark Spoke Entry Socket framed by bright bulkhead flange
+      const socket = enableShadow(new THREE.Mesh(socketGeo, darkHullMat));
+      socket.position.set(0, cy * 3.35, cz * 3.35);
+      socket.rotation.x = a;
+      const sockFlange = enableShadow(new THREE.Mesh(ringSocketFlangeGeo, whiteHullMat));
+      sockFlange.position.set(0, cy * (R_IN + 0.25), cz * (R_IN + 0.25));
+      sockFlange.rotation.x = a;
+      const sockRecess = enableShadow(new THREE.Mesh(ringSocketRecessGeo, darkHullMat));
+      sockRecess.position.set(0, cy * (R_IN + 0.55), cz * (R_IN + 0.55));
+      sockRecess.rotation.x = a;
+      rotatingRing.add(socket, sockFlange, sockRecess);
+
+      // Pressurized central elevator tube
+      const tubeGeo = trackGeo(new THREE.CylinderGeometry(0.36, 0.36, r1 - r0, 12));
       const tube = enableShadow(new THREE.Mesh(tubeGeo, whiteHullMat));
       tube.position.set(0, cy * ((r0 + r1) / 2), cz * ((r0 + r1) / 2));
       tube.rotation.x = a;
       rotatingRing.add(tube);
 
-      const dockNode = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 1.15, 1.15)), darkHullMat));
-      dockNode.position.set(5.3, cy * ORBIT_TRANSFER_R, cz * ORBIT_TRANSFER_R);
-      dockNode.rotation.x = a;
-      rotatingRing.add(dockNode);
+      // Structural axial transfer link & diagonal truss braces tying Transfer Ring (x=+4.8) solidly into Hub & Spokes!
+      const trLink = enableShadow(new THREE.Mesh(trLinkGeo, whiteHullMat));
+      trLink.position.set((ORBIT_TRANSFER_X + 0.3) / 2, cy * ORBIT_TRANSFER_R, cz * ORBIT_TRANSFER_R);
+      rotatingRing.add(trLink);
+      ringStruts.add(
+        0.4,
+        cy * (ORBIT_TRANSFER_R + 1.25),
+        cz * (ORBIT_TRANSFER_R + 1.25),
+        ORBIT_TRANSFER_X - 0.3,
+        cy * ORBIT_TRANSFER_R,
+        cz * ORBIT_TRANSFER_R,
+        0.13
+      );
+      ringStruts.add(
+        ORBIT_TRANSFER_X - 0.2,
+        cy * 2.1,
+        cz * 2.1,
+        ORBIT_TRANSFER_X,
+        cy * ORBIT_TRANSFER_R,
+        cz * ORBIT_TRANSFER_R,
+        0.14
+      );
 
-      // Pulsing docking port micro-light (cyan for Passenger Spokes A–C, amber for Cargo Spoke D)
+      // Clean beveled octagonal pressurized shuttle airlock collar on Transfer Ring
+      const airlock = enableShadow(new THREE.Mesh(airlockGeo, whiteHullMat));
+      airlock.position.set(ORBIT_TRANSFER_AIRLOCK_X, cy * ORBIT_TRANSFER_R, cz * ORBIT_TRANSFER_R);
+      const airlockRing = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(0.64, 0.09, 6, 12)).rotateY(Math.PI / 2),
+        darkHullMat
+      );
+      airlockRing.position.set(6.1, cy * ORBIT_TRANSFER_R, cz * ORBIT_TRANSFER_R);
+      rotatingRing.add(airlock, airlockRing);
+
       addStrobe(
         rotatingRing,
         isSpokeD ? amberGlowTex : cyanGlowTex,
-        6.2,
+        6.25,
         cy * ORBIT_TRANSFER_R,
         cz * ORBIT_TRANSFER_R,
-        1.5,
+        1.45,
         si * 1.4
       );
 
@@ -736,42 +1192,45 @@ export function buildOrbitStationRig(
       }
     }
 
-    // Spoke D (-Z) Lower-g Industrial & Fuel Complex (Rev. 4 spec, solidly cradled to Spoke D!):
-    const cargoPlat = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.2, 3.6, 2.2)), darkHullMat));
-    cargoPlat.position.set(1.2, 0, -4.4);
+    // Spoke D (-Z) Lower-g Industrial & Fuel Complex (slimmed chamfered bays + skeletal gantry rails!)
+    const cargoPlat = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.8, 3.2, 2.0)), darkHullMat));
+    cargoPlat.position.set(1.2, 0, -4.5);
     rotatingRing.add(cargoPlat);
+    ringStruts.addBoxTrussZ(0, 0, -5.4, -18.8, 1.05, 1.05, 7, 0.11);
 
-    // Mid-Spoke Lower-g Cargo Warehouses (0.30–0.55 g)
-    const whGeo = trackGeo(new THREE.BoxGeometry(2.6, 1.8, 1.7));
-    const whBandGeo = trackGeo(new THREE.BoxGeometry(2.72, 1.9, 0.24));
-    for (const zPos of [-7.2, -9.4, -11.6]) {
+    // Mid-Spoke Lower-g Cargo Transfer Bays (0.30–0.55 g, beveled octagonal pressurized cargo pods!)
+    const whPodGeo = trackGeo(new THREE.CylinderGeometry(0.95, 0.95, 2.4, 8)).rotateZ(Math.PI / 2);
+    const whCapGeo = trackGeo(new THREE.TorusGeometry(0.98, 0.1, 6, 8)).rotateY(Math.PI / 2);
+    for (const zPos of [-7.4, -9.6, -11.8]) {
       for (const sy of [-1, 1]) {
-        const wh = enableShadow(new THREE.Mesh(whGeo, whiteHullMat));
-        wh.position.set(-0.3, sy * 2.0, zPos);
-        const wb = new THREE.Mesh(whBandGeo, darkHullMat);
-        wb.position.copy(wh.position);
-        rotatingRing.add(wh, wb);
-        ringStruts.add(-0.3, sy * 0.9, zPos, -0.3, sy * 1.15, zPos, 0.22);
+        const pod = enableShadow(new THREE.Mesh(whPodGeo, whiteHullMat));
+        pod.position.set(-0.25, sy * 1.95, zPos);
+        const capA = new THREE.Mesh(whCapGeo, darkHullMat);
+        capA.position.set(-1.15, sy * 1.95, zPos);
+        const capB = new THREE.Mesh(whCapGeo, darkHullMat);
+        capB.position.set(0.65, sy * 1.95, zPos);
+        rotatingRing.add(pod, capA, capB);
+        ringStruts.add(-0.25, sy * 1.0, zPos, -0.25, sy * 1.5, zPos, 0.18);
       }
     }
 
-    // Outer-Spoke Banded Centrifugal D-T Cryo-Spheres & HVDC Pods (0.60–0.85 g, anchored via pipe cradles!)
-    for (const zPos of [-14.2, -16.4, -18.5]) {
+    // Outer-Spoke Banded Centrifugal D-T Cryo-Spheres & HVDC Pods (0.60–0.85 g)
+    for (const zPos of [-14.0, -16.1, -18.1]) {
       for (const sy of [-1, 1]) {
-        addBandedCryoSphere(rotatingRing, -0.45, sy * 2.05, zPos, 0.95, ringStruts, [-0.45, sy * 0.85, zPos]);
+        addBandedCryoSphere(rotatingRing, -0.45, sy * 2.0, zPos, 0.92, ringStruts, [-0.45, sy * 0.9, zPos]);
       }
     }
-    const hvdcPod = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 1.9, 5.8)), darkHullMat));
-    hvdcPod.position.set(-2.0, 0, -16.3);
+    const hvdcPod = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.3, 1.6, 5.4)), darkHullMat));
+    hvdcPod.position.set(-1.9, 0, -16.1);
     rotatingRing.add(hvdcPod);
 
     // Opposite Spoke B (+Z) compact trim ballast pod
-    const ballast = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.4, 1.2, 3.0)), darkHullMat));
-    ballast.position.set(0, 1.3, 15.6);
+    const ballast = enableShadow(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.62, 0.62, 2.8, 8)).rotateX(Math.PI / 2), darkHullMat));
+    ballast.position.set(0, 1.25, 15.2);
     rotatingRing.add(ballast);
   }
 
-  // Live Outer-Rim Tram Running Light Pool (up to 10 trams synced live to trafficSim.trams!)
+  // Live Outer-Rim Tram Running Light Pool
   const tramLightPool: Array<{ mesh: THREE.Mesh; glow: THREE.Sprite }> = [];
   const tramDotGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.16, 0.45));
   for (let i = 0; i < 10; i++) {
@@ -798,36 +1257,52 @@ export function buildOrbitStationRig(
   }
 
   // =========================================================================
-  // 2. DESPUN CORE (Reactor, Shadow Shield, 1,000 m Boom, Loop 3, Zero-g Fuel Bay,
-  //    165 m Clearance Drum, Stepped Inboard 0g Docking Hub & TRRJ Collar)
+  // 2. DESPUN CORE (Conical Reactor & Shadow Shield, 1,000 m Boom, Loop 3, Skeletal Zero-g Fuel Bay,
+  //    165 m Clearance Drum, Stepped Inboard 0g Docking Hub w/ Quad Coolant Trunks & TRRJ)
   // =========================================================================
   {
+    // Iconic Rev. 4 Flared Conical Radiation Shadow Shield & Armored Reactor Core (matching matte painting!)
     const reactorPts = [
-      new THREE.Vector2(0.1, -100.0),
-      new THREE.Vector2(1.6, -99.8),
-      new THREE.Vector2(2.6, -99.2),
-      new THREE.Vector2(2.6, -97.2),
-      new THREE.Vector2(1.8, -96.7),
-      new THREE.Vector2(1.8, -96.3),
-      new THREE.Vector2(3.1, -95.2),
-      new THREE.Vector2(2.7, -95.0),
+      new THREE.Vector2(0.15, -100.0),
+      new THREE.Vector2(2.2, -99.8),
+      new THREE.Vector2(3.1, -99.2),
+      new THREE.Vector2(3.35, -97.4),
+      new THREE.Vector2(3.9, -96.0),
+      new THREE.Vector2(4.65, -94.0),
+      new THREE.Vector2(4.45, -93.6),
+      new THREE.Vector2(1.9, -94.2),
       new THREE.Vector2(1.4, -95.0),
     ];
-    const reactGeo = trackGeo(new THREE.LatheGeometry(reactorPts, 24)).rotateZ(-Math.PI / 2);
-    despunCore.add(enableShadow(new THREE.Mesh(reactGeo, darkHullMat)));
+    const reactGeo = trackGeo(new THREE.LatheGeometry(reactorPts, 28)).rotateZ(-Math.PI / 2);
+    despunCore.add(enableShadow(new THREE.Mesh(reactGeo, whiteHullMat)));
 
-    const shieldFace = enableShadow(
-      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.12, 2.35, 1.1, 24)).rotateZ(Math.PI / 2), whiteHullMat)
+    // Dark recessed tungsten shadow-shield interior cone + forward rim collar
+    const shieldInner = enableShadow(
+      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.45, 2.0, 1.3, 28)).rotateZ(Math.PI / 2), darkHullMat)
     );
-    shieldFace.position.set(-95.6, 0, 0);
-    despunCore.add(shieldFace);
-    addStrobe(despunCore, redGlowTex, -95.1, 3.15, 0, 1.8, 0.5);
-    addStrobe(despunCore, redGlowTex, -95.1, -3.15, 0, 1.8, 3.6);
+    shieldInner.position.set(-94.3, 0, 0);
+    const shieldRim = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(4.65, 0.16, 8, 28)).rotateY(Math.PI / 2),
+      finFrameMat
+    );
+    shieldRim.position.set(-93.85, 0, 0);
+    despunCore.add(shieldInner, shieldRim);
+
+    // 8 radial structural bracing struts tying the wide conical Shadow Shield rim solidly to the HVDC Boom!
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const ry = Math.cos(a) * 4.45;
+      const rz = Math.sin(a) * 4.45;
+      despunStruts.add(-93.9, ry, rz, -90.4, Math.cos(a) * 1.12, Math.sin(a) * 1.12, 0.14);
+      despunStruts.add(-94.4, ry * 0.52, rz * 0.52, -93.9, ry, rz, 0.12);
+    }
+    addStrobe(despunCore, redGlowTex, -93.8, 4.72, 0, 1.75, 0.5);
+    addStrobe(despunCore, redGlowTex, -93.8, -4.72, 0, 1.75, 3.6);
 
     // 1,000 m HVDC Boom Truss (x = -95.0 .. -3.8)
     despunStruts.addBoxTrussX(-95.0, -3.8, 1.08, 25, 0.145);
 
-    // Loop 3 Fixed Boom Radiator Fins (350°C, dark oxidized bronze-copper + 3D metallic perimeter)
+    // Loop 3 Fixed Boom Radiator Fins (350°C, dark oxidized bronze-copper + 3D perimeter & manifold pipes)
     const l3Tip0 = 24.5 * TAN_CONE - 0.5;
     const l3Tip1 = 66.5 * TAN_CONE - 0.7;
     despunCore.add(
@@ -838,35 +1313,41 @@ export function buildOrbitStationRig(
       despunStruts.add(-75.5, s * 1.45, 0, -75.5, s * l3Tip0, 0, 0.22);
       despunStruts.add(-33.5, s * 1.45, 0, -33.5, s * l3Tip1, 0, 0.24);
       despunStruts.add(-75.5, s * l3Tip0, 0, -33.5, s * l3Tip1, 0, 0.22);
+      // Root coolant supply manifold pipe along Boom
+      despunStruts.add(-76.0, s * 1.52, 0.35, -32.0, s * 1.52, 0.35, 0.26);
     }
 
-    // Zero-g D-T Fuel & Industrial Bay (350 MWe, x = -32.0 .. -5.0)
-    const indCore = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(22.5, 4.0, 4.0)), darkHullMat));
-    indCore.position.set(-18.5, 0, 0);
-    despunCore.add(indCore);
+    // SKELETAL Zero-g D-T Fuel & Industrial Bay (replaces solid dark box with open truss cage + cylindrical refinery vessels!)
+    despunStruts.addBoxTrussX(-30.0, -6.5, 2.25, 6, 0.16);
+    const crackerGeo = trackGeo(new THREE.CylinderGeometry(1.15, 1.15, 19.5, 14)).rotateZ(Math.PI / 2);
+    const crackerA = enableShadow(new THREE.Mesh(crackerGeo, whiteHullMat));
+    crackerA.position.set(-18.2, 0.7, -0.7);
+    const crackerB = enableShadow(new THREE.Mesh(crackerGeo, darkHullMat));
+    crackerB.position.set(-18.2, -0.7, 0.7);
+    despunCore.add(crackerA, crackerB);
 
-    // Cluster of banded white D-T Cryo-Spheres SOLIDLY cradled with pipe manifolds into indCore!
+    // Banded white D-T Cryo-Spheres solidly cradled into the skeletal Boom Industrial Bay!
     for (const [cx, cy, cz, r, ax, ay, az] of [
-      [-12.2, 3.6, 1.8, 1.85, -12.2, 1.8, 1.2],
-      [-16.6, 3.6, 1.8, 1.85, -16.6, 1.8, 1.2],
-      [-21.0, 3.6, 1.8, 1.85, -21.0, 1.8, 1.2],
-      [-14.4, 3.5, -2.1, 1.75, -14.4, 1.8, -1.2],
-      [-19.0, 3.5, -2.1, 1.75, -19.0, 1.8, -1.2],
-      [-15.2, -3.9, 0.0, 1.8, -15.2, -1.8, 0.0],
-      [-20.2, -3.9, 0.0, 1.8, -20.2, -1.8, 0.0],
-      [-25.2, -3.9, 0.0, 1.8, -25.2, -1.8, 0.0],
+      [-12.2, 3.8, 1.8, 1.85, -12.2, 1.9, 1.2],
+      [-16.6, 3.8, 1.8, 1.85, -16.6, 1.9, 1.2],
+      [-21.0, 3.8, 1.8, 1.85, -21.0, 1.9, 1.2],
+      [-14.4, 3.7, -2.1, 1.75, -14.4, 1.9, -1.2],
+      [-19.0, 3.7, -2.1, 1.75, -19.0, 1.9, -1.2],
+      [-15.2, -4.0, 0.0, 1.8, -15.2, -1.9, 0.0],
+      [-20.2, -4.0, 0.0, 1.8, -20.2, -1.9, 0.0],
+      [-25.2, -4.0, 0.0, 1.8, -25.2, -1.9, 0.0],
     ]) {
       addBandedCryoSphere(despunCore, cx, cy, cz, r, despunStruts, [ax, ay, az]);
     }
-    // Longitudinal cryo-manifold header pipes tying sphere rows together
-    despunStruts.add(-12.2, 3.6, 1.8, -21.0, 3.6, 1.8, 0.24);
-    despunStruts.add(-15.2, -3.9, 0.0, -25.2, -3.9, 0.0, 0.24);
+    despunStruts.add(-12.2, 3.8, 1.8, -21.0, 3.8, 1.8, 0.24);
+    despunStruts.add(-15.2, -4.0, 0.0, -25.2, -4.0, 0.0, 0.24);
 
-    // Berthed Heavy Bulk D-T Tanker + mooring umbilical arm into Boom Industrial Bay
+    // Berthed Heavy Bulk D-T Tanker + skeletal mooring umbilical arm
     const tanker = buildDetailedShip(14.5, 1.4, darkHullMat);
-    tanker.position.set(-21.5, -7.2, 4.0);
+    tanker.position.set(-21.5, -7.4, 4.0);
     despunCore.add(tanker);
-    despunStruts.add(-21.5, -2.0, 1.6, -21.5, -6.2, 3.6, 0.28);
+    despunStruts.add(-21.5, -2.1, 1.6, -21.5, -6.2, 3.6, 0.24);
+    despunStruts.add(-19.5, -2.1, 1.6, -21.5, -6.2, 3.6, 0.14);
     addStrobe(despunCore, amberGlowTex, -21.5, -5.8, 3.4, 1.4, 2.2);
 
     // 165 m Unobstructed 360° Spin-Match Clearance Drum Spine (x = +5.0 .. +23.0)
@@ -893,11 +1374,21 @@ export function buildOrbitStationRig(
 
     for (const cx of [25.6, 28.6, 31.6, 34.0, 37.0]) {
       const ring = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(2.95, 0.16, 8, 24)).rotateY(Math.PI / 2),
+        trackGeo(new THREE.TorusGeometry(2.95, 0.15, 8, 24)).rotateY(Math.PI / 2),
         darkHullMat
       );
       ring.position.x = cx;
       despunCore.add(ring);
+    }
+
+    // 4 External Quad-Redundant Armored Coolant Trunk Conduits running down Docking Hub into TRRJ!
+    for (const [cy, cz] of [
+      [2.55, 1.35],
+      [2.55, -1.35],
+      [-2.55, 1.35],
+      [-2.55, -1.35],
+    ]) {
+      despunStruts.add(25.2, cy, cz, 40.4, cy * 0.85, cz * 0.85, 0.24);
     }
 
     // Aft Shuttle Launch Bay alignment micro-lights facing into the 165 m clearance drum
@@ -917,19 +1408,27 @@ export function buildOrbitStationRig(
     hubDish.rotation.z = -0.35;
     despunCore.add(hubDish);
 
-    // ±Z Radial Stand-Off Docking Pylons + docking collar guide lights
+    // SKELETAL ±Z Radial Stand-Off Docking Pylons (open truss cage + bright pressurized transfer tube!)
+    const pTubeGeo = trackGeo(new THREE.CylinderGeometry(0.58, 0.58, 16.4, 12)).rotateX(Math.PI / 2);
     for (const px of [30.1, 35.4]) {
-      const coreBeam = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.7, 1.35, 16.4)), darkHullMat));
-      coreBeam.position.set(px, 0, 0);
-      despunCore.add(coreBeam);
+      const pTube = enableShadow(new THREE.Mesh(pTubeGeo, whiteHullMat));
+      pTube.position.set(px, 0, 0);
+      despunCore.add(pTube);
+      // Open skeletal truss cage wrapping each pylon along ±Z (zero plain black blocks!)
+      despunStruts.addBoxTrussZ(px, 0, 2.8, 8.2, 0.78, 0.68, 4, 0.11);
+      despunStruts.addBoxTrussZ(px, 0, -8.2, -2.8, 0.78, 0.68, 4, 0.11);
+
       for (const sz of [-1, 1]) {
         const collar = enableShadow(
-          new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.15, 1.3, 1.2, 14)).rotateX(Math.PI / 2), whiteHullMat)
+          new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.05, 1.25, 1.2, 14)).rotateX(Math.PI / 2), whiteHullMat)
         );
         collar.position.set(px, 0, sz * 8.4);
-        despunCore.add(collar);
-        despunStruts.add(px - 1.2, 0.9, sz * 2.8, px - 0.6, 0.5, sz * 7.8, 0.12);
-        despunStruts.add(px + 1.2, -0.9, sz * 2.8, px + 0.6, -0.5, sz * 7.8, 0.12);
+        const rim = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(1.12, 0.12, 6, 16)),
+          darkHullMat
+        );
+        rim.position.set(px, 0, sz * 8.95);
+        despunCore.add(collar, rim);
         addStrobe(despunCore, cyanGlowTex, px, 1.15, sz * 8.6, 1.15, px * 0.2 + sz);
       }
     }
@@ -1011,17 +1510,25 @@ export function buildOrbitStationRig(
     addFramedWing(70.0, 82.5, 1.85, l1Tip0, l1Tip1, loop1Mat, 2, 5);
 
     const tipMast = enableShadow(
-      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.42, 1.15, 3.2, 12)).rotateZ(Math.PI / 2), whiteHullMat)
+      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.55, 1.15, 3.6, 14)).rotateZ(Math.PI / 2), whiteHullMat)
     );
-    tipMast.position.set(84.2, 0, 0);
-    const dish = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(1.5, 0.4, 0.55, 16, 1, true)).rotateZ(Math.PI / 2),
-      finFrameMat
+    tipMast.position.set(84.6, 0, 0);
+    const tipCap = enableShadow(
+      new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.55, 1.1, 14)).rotateZ(-Math.PI / 2), finFrameMat)
     );
-    dish.position.set(85.2, 1.1, 0);
-    trrjMast.add(tipMast, dish);
+    tipCap.position.set(86.9, 0, 0);
+    trrjMast.add(tipMast, tipCap);
 
-    // Pulsing red wingtip aviation strobes
+    // Cruciform comms / solar-flare sensor fins at forward tip (matching matte painting far-right mast!)
+    const tipFinGeo = trackGeo(new THREE.BoxGeometry(0.85, 2.3, 0.12));
+    for (let k = 0; k < 4; k++) {
+      const fin = enableShadow(new THREE.Mesh(tipFinGeo, whiteHullMat));
+      const a = (k * Math.PI) / 2 + Math.PI / 4;
+      fin.position.set(85.1, Math.cos(a) * 1.15, Math.sin(a) * 1.15);
+      fin.rotation.x = a;
+      trrjMast.add(fin);
+    }
+
     const tips: Array<[number, number, number]> = [
       [44.1, l2Tip0 + 0.35, 0.0],
       [67.9, l2Tip1 + 0.35, 0.8],
@@ -1029,10 +1536,10 @@ export function buildOrbitStationRig(
       [67.9, -l2Tip1 - 0.35, 2.4],
       [82.4, l1Tip1 + 0.35, 3.2],
       [82.4, -l1Tip1 - 0.35, 4.0],
-      [85.8, 0, 4.8],
+      [87.4, 0, 4.8],
     ];
     for (const [bx, by, ph] of tips) {
-      addStrobe(trrjMast, redGlowTex, bx, by, 0, 2.1, ph);
+      addStrobe(trrjMast, redGlowTex, bx, by, 0, 1.85, ph);
     }
   }
 
@@ -1041,21 +1548,45 @@ export function buildOrbitStationRig(
   trrjStruts.buildMesh(trrjMast);
 
   // =========================================================================
-  // 4. TWIN ANIMATED TRANSFER SHUTTLES + BOOM ORBITAL TUG (micro-activity!)
+  // 4. TWIN ANIMATED DELTA-WING ORBITAL TRANSFER SHUTTLES + BOOM ORBITAL TUG
   // =========================================================================
-  const plumeTex = createSoftGlowTexture('rgba(210, 240, 255, 0.92)', 'rgba(130, 195, 255, 0.28)');
+  const plumeTex = createSoftGlowTexture('rgba(225, 245, 255, 0.92)', 'rgba(145, 205, 255, 0.28)');
   disposables.textures.push(plumeTex);
+
+  const deltaWingShape = new THREE.Shape();
+  deltaWingShape.moveTo(-1.1, 0.0);
+  deltaWingShape.lineTo(1.05, 1.35);
+  deltaWingShape.lineTo(1.18, 1.15);
+  deltaWingShape.lineTo(1.18, -1.15);
+  deltaWingShape.lineTo(1.05, -1.35);
+  deltaWingShape.closePath();
+  const deltaWingGeo = trackGeo(
+    new THREE.ExtrudeGeometry(deltaWingShape, { depth: 0.12, bevelEnabled: false })
+  );
+  deltaWingGeo.rotateX(Math.PI / 2);
 
   const shuttles: Array<{ group: THREE.Group; plume: THREE.Sprite; phaseOffset: number }> = [];
   for (const phaseOffset of [0, 0.52]) {
     const sh = new THREE.Group();
-    const sFuselage = enableShadow(
-      new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.4, 2.1, 10)).rotateZ(Math.PI / 2), whiteHullMat)
+    const sNose = enableShadow(
+      new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.42, 1.55, 10)).rotateZ(Math.PI / 2), whiteHullMat)
     );
-    const sWings = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.11, 1.85)), darkHullMat));
-    sWings.position.set(0.35, 0, 0);
-    const sTail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.5, 0.6, 0.09)), darkHullMat);
-    sTail.position.set(0.62, 0.3, 0);
+    sNose.position.x = -0.82;
+    const sBody = enableShadow(
+      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.42, 0.48, 1.55, 10)).rotateZ(Math.PI / 2), whiteHullMat)
+    );
+    sBody.position.x = 0.55;
+    const sCockpit = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.22, 0.34)), darkHullMat);
+    sCockpit.position.set(-0.55, 0.26, 0);
+    const sWings = enableShadow(new THREE.Mesh(deltaWingGeo, whiteHullMat));
+    sWings.position.set(0.18, -0.05, 0);
+    const sTail = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 0.85, 0.1)), whiteHullMat));
+    sTail.position.set(0.95, 0.45, 0);
+    const sBell = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.24, 0.34, 0.38, 10)).rotateZ(Math.PI / 2),
+      darkHullMat
+    );
+    sBell.position.x = 1.45;
     const plume = new THREE.Sprite(
       trackMat(
         new THREE.SpriteMaterial({
@@ -1066,14 +1597,13 @@ export function buildOrbitStationRig(
         })
       )
     );
-    plume.position.set(1.25, 0, 0);
-    plume.scale.set(2.5, 1.2, 1);
-    sh.add(sFuselage, sWings, sTail, plume);
+    plume.position.set(2.15, 0, 0);
+    plume.scale.set(3.2, 1.45, 1);
+    sh.add(sNose, sBody, sCockpit, sWings, sTail, sBell, plume);
     despunCore.add(sh);
     shuttles.push({ group: sh, plume, phaseOffset });
   }
 
-  // Compact Orbital Fuel Tug maneuvering near Boom Tanker Berth
   const tugGrp = new THREE.Group();
   const tugBody = enableShadow(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.4, 0.65, 0.65)), darkHullMat));
   const tugNose = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.32, 0.55, 8)).rotateZ(Math.PI / 2), whiteHullMat);
@@ -1095,8 +1625,7 @@ export function buildOrbitStationRig(
   despunCore.add(tugGrp);
 
   // =========================================================================
-  // 5. ROSS 128 b HORIZON SPHERE + RAYLEIGH SURFACE HAZE + SHARP LIMB HALO + GALACTIC STARFIELD
-  //    Slightly diagonally offset planet center creates a natural ~11° sweeping orbital horizon!
+  // 5. ROSS 128 b HORIZON SPHERE + RAYLEIGH HAZE + LIMB HALO + GALACTIC STARFIELD
   // =========================================================================
   const planetRadius = 620;
   const planetCenter = new THREE.Vector3(-120, -644, -170);
@@ -1116,7 +1645,6 @@ export function buildOrbitStationRig(
   planetMesh.rotation.set(0.32, 0.65, -0.14);
   root.add(planetMesh);
 
-  // Inner Rayleigh Aerial Haze shell (subtly washes continents & clouds into blue toward the horizon!)
   const hazeUniforms = {
     uSunDir: { value: new THREE.Vector3(0.76, 0.44, -0.48).normalize() },
   };
@@ -1156,7 +1684,6 @@ export function buildOrbitStationRig(
   hazeMesh.position.copy(planetCenter);
   root.add(hazeMesh);
 
-  // Outer thin razor-sharp Rayleigh scattering limb halo
   const atmoUniforms = {
     uSunDir: { value: new THREE.Vector3(0.76, 0.44, -0.48).normalize() },
   };
@@ -1196,7 +1723,7 @@ export function buildOrbitStationRig(
   atmoMesh.position.copy(planetCenter);
   root.add(atmoMesh);
 
-  // Starfield with subtle tilted Galactic Dust Band concentration (1 Points draw call)
+  // Starfield with subtle tilted Galactic Dust Band
   {
     const starCount = 2600;
     const starPos = new Float32Array(starCount * 3);
@@ -1242,8 +1769,8 @@ export function buildOrbitStationRig(
     root.add(new THREE.Points(starGeo, starMat));
   }
 
-  // Warm M4V Ross 128 distant solar glare halo (tracks sun azimuth!)
-  const sunTex = createSoftGlowTexture('rgba(255, 200, 145, 0.58)', 'rgba(255, 115, 45, 0.16)');
+  // Subtle warm M4V Ross 128 distant solar glare halo off upper-right (warmth stays in glare, not hull cast!)
+  const sunTex = createSoftGlowTexture('rgba(255, 206, 158, 0.52)', 'rgba(255, 128, 58, 0.14)');
   disposables.textures.push(sunTex);
   const sunGlow = new THREE.Sprite(
     trackMat(
@@ -1259,6 +1786,23 @@ export function buildOrbitStationRig(
   sunGlow.scale.set(440, 440, 1);
   root.add(sunGlow);
 
+  const dispose = () => {
+    for (const cancel of cancelWaiters) cancel();
+    cancelWaiters.length = 0;
+
+    root.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
+    });
+    const geos = new Set(disposables.geometries);
+    const mats = new Set(disposables.materials);
+    const texs = new Set(disposables.textures);
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
+    texs.forEach((t) => t.dispose());
+  };
+
   return {
     root,
     rotatingRing,
@@ -1273,5 +1817,6 @@ export function buildOrbitStationRig(
     hazeUniforms,
     sunGlow,
     disposables,
+    dispose,
   };
 }

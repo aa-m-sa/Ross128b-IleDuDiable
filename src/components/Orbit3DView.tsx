@@ -1,13 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { SECTORS_COUNT, STATION_SPECS, type StationLocation } from '../types/station';
+import { SECTORS_COUNT, SPOKES, STATION_SPECS, type StationLocation } from '../types/station';
+import {
+  expandDecks,
+  expandLanes,
+  formatCoordSummary,
+  getSectorSegments,
+  getShortLabel,
+  laneIndex,
+} from '../utils/geometry';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
 import {
   buildOrbitStationRig,
   createSpaceEnvironment,
-  ORBIT_RING_R_IN,
+  ORBIT_RING_COFFER_FLOOR_R,
+  ORBIT_RING_HAB_R_IN,
+  ORBIT_RING_HAB_R_OUT,
+  ORBIT_RING_INTERIOR_WIDTH,
   ORBIT_RING_R_OUT,
+  ORBIT_TRANSFER_AIRLOCK_X,
   ORBIT_TRANSFER_R,
   ringCoordToOrbitLocal,
   type OrbitStationRig,
@@ -22,7 +34,88 @@ import {
 interface Orbit3DViewProps {
   locations: StationLocation[];
   trafficSim: SharedTrafficSim;
+  selectedLocation?: StationLocation | null;
   sharedCameraRef?: React.MutableRefObject<SharedCameraView | null>;
+  frameMode?: OrbitFrame;
+  onChangeFrameMode?: (mode: OrbitFrame) => void;
+}
+
+/**
+ * Builds a curved sector-arc wireframe LineSegments + translucent shell in `rotatingRing` local space
+ * (X = spin axis +Stellar/-Boom, Y/Z = ring plane matching `ringCoordToOrbitLocal`).
+ */
+function buildOrbitArcBoxPoints(
+  xMin: number,
+  xMax: number,
+  rIn: number,
+  rOut: number,
+  sStart: number,
+  sEnd: number
+): THREE.Vector3[] {
+  const phi0 = ((sStart - 1) / SECTORS_COUNT) * Math.PI * 2;
+  const phi1 = (sEnd / SECTORS_COUNT) * Math.PI * 2;
+  const span = Math.max(0.01, phi1 - phi0);
+  const segs = Math.max(2, Math.ceil((span / (Math.PI * 2)) * 48) * 2);
+
+  const pt = (x: number, r: number, phi: number) =>
+    new THREE.Vector3(x, -Math.cos(phi) * r, Math.sin(phi) * r);
+
+  const out: THREE.Vector3[] = [];
+  // 4 longitudinal curved arcs
+  const corners: Array<[number, number]> = [
+    [xMin, rIn],
+    [xMax, rIn],
+    [xMin, rOut],
+    [xMax, rOut],
+  ];
+  for (const [x, r] of corners) {
+    for (let i = 0; i < segs; i++) {
+      const a0 = phi0 + (span * i) / segs;
+      const a1 = phi0 + (span * (i + 1)) / segs;
+      out.push(pt(x, r, a0), pt(x, r, a1));
+    }
+  }
+  // 2 end-cap rectangles
+  for (const phi of [phi0, phi1]) {
+    const p00 = pt(xMin, rIn, phi);
+    const p10 = pt(xMax, rIn, phi);
+    const p11 = pt(xMax, rOut, phi);
+    const p01 = pt(xMin, rOut, phi);
+    out.push(p00, p10, p10, p11, p11, p01, p01, p00);
+  }
+  return out;
+}
+
+function disposeGroup(group: THREE.Group) {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
+        if (!disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      } else if (obj instanceof THREE.Sprite) {
+        if (!disposedMats.has(obj.material)) {
+          disposedMats.add(obj.material);
+          obj.material.dispose();
+        }
+      }
+    });
+  }
 }
 
 type OrbitPreset = 'hero' | 'ring' | 'docking' | 'reactor' | 'top';
@@ -33,10 +126,21 @@ const OMEGA_2RPM = (2 * Math.PI * STATION_SPECS.rpm) / 60;
 export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
   locations,
   trafficSim,
+  selectedLocation = null,
   sharedCameraRef,
+  frameMode: controlledFrameMode,
+  onChangeFrameMode,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [frameMode, setFrameMode] = useState<OrbitFrame>('free');
+  const overlayGroupRef = useRef<SVGGElement | null>(null);
+  const overlayLineRef = useRef<SVGPolylineElement | null>(null);
+  const overlayDotRef = useRef<SVGCircleElement | null>(null);
+  const overlayPillRef = useRef<SVGGElement | null>(null);
+  const selectionGroupRef = useRef<THREE.Group | null>(null);
+  const selectionAnchorLocalRef = useRef<THREE.Vector3 | null>(null);
+  const [localFrameMode, setLocalFrameMode] = useState<OrbitFrame>('free');
+  const frameMode = controlledFrameMode ?? localFrameMode;
+  const setFrameMode = onChangeFrameMode ?? setLocalFrameMode;
   const [previewTrrj, setPreviewTrrj] = useState<boolean>(false);
   // Default -32° puts Ross 128 in dramatic 3/4 rim-lit position behind upper-right + crisp planet terminator
   const [sunAngleDeg, setSunAngleDeg] = useState<number>(-32);
@@ -95,8 +199,9 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     const restored = sharedCameraRef?.current ? sharedViewToOrbit(sharedCameraRef.current) : null;
     if (restored) {
       camera.position.set(...restored.position);
+      camera.up.set(...restored.up);
     } else {
-      camera.position.set(20, 28, 206);
+      camera.position.set(38, 26, 208);
     }
     cameraRef.current = camera;
 
@@ -113,32 +218,32 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
 
-    const envTex = createSpaceEnvironment(renderer);
-    scene.environment = envTex;
+    const spaceEnv = createSpaceEnvironment(renderer);
+    scene.environment = spaceEnv.texture;
 
-    // 1) Crisp shadow-casting warm M4V Ross 128 key sun (default 3/4 rim light!)
-    const sunLight = new THREE.DirectionalLight(0xffcda0, 3.7);
+    // 1) Crisp shadow-casting white-balanced key sun (tight core shadow frustum = 2x sharper shadows!)
+    const sunLight = new THREE.DirectionalLight(0xfff6ec, 3.55);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 1024;
     sunLight.shadow.mapSize.height = 1024;
-    sunLight.shadow.camera.near = 40;
-    sunLight.shadow.camera.far = 380;
-    sunLight.shadow.camera.left = -112;
-    sunLight.shadow.camera.right = 96;
-    sunLight.shadow.camera.top = 56;
-    sunLight.shadow.camera.bottom = -56;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.08;
+    sunLight.shadow.camera.near = 120;
+    sunLight.shadow.camera.far = 310;
+    sunLight.shadow.camera.left = -46;
+    sunLight.shadow.camera.right = 46;
+    sunLight.shadow.camera.top = 34;
+    sunLight.shadow.camera.bottom = -34;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.06;
     scene.add(sunLight);
     sunLightRef.current = sunLight;
 
-    // 2) Subtle cool blue Ross 128 b planetshine bounce from below
-    const planetFill = new THREE.DirectionalLight(0x4d8fe8, 0.52);
-    planetFill.position.set(-55, -165, -25);
+    // 2) Crisp cool ice-blue Ross 128 b planetshine bounce illuminating the ring's lower inner faces
+    const planetFill = new THREE.DirectionalLight(0x549ef8, 0.76);
+    planetFill.position.set(-25, -180, 18);
     scene.add(planetFill);
 
-    // 3) Minimal deep-space ambient for dramatic shadow contrast
-    const hemi = new THREE.HemisphereLight(0x6389bd, 0x070b14, 0.14);
+    // 3) Minimal cool deep-space ambient so shadowed faces retain crisp metallic detail
+    const hemi = new THREE.HemisphereLight(0x82a8dc, 0x0a101d, 0.18);
     scene.add(hemi);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -149,11 +254,17 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     if (restored) {
       controls.target.set(...restored.target);
     } else {
-      controls.target.set(-6, -3, 0);
+      controls.target.set(-6, -1, 0);
     }
     const syncSharedCamera = () => {
       if (sharedCameraRef) {
-        sharedCameraRef.current = orbitToSharedView(camera.position, controls.target, camera.up);
+        sharedCameraRef.current = orbitToSharedView(
+          camera.position,
+          controls.target,
+          camera.up,
+          rigRef.current?.rotatingRing.rotation.x ?? restored?.ringSpinAngle ?? 0,
+          rigRef.current?.despunCore.rotation.x ?? restored?.extSpinAngle ?? 0
+        );
       }
     };
     controls.addEventListener('change', () => {
@@ -161,13 +272,27 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
       needsRenderRef.current = true;
     });
     controls.update();
-    syncSharedCamera();
     controlsRef.current = controls;
 
-    // Build complete solid PBR Rev. 4 station (with CSV-driven D4 skylights & live tram tracker lights!)
-    const rig = buildOrbitStationRig(locationsRef.current, './textures/station');
+    // Build complete solid PBR Rev. 4 station (with cached textures + onLoad redraw trigger)
+    const rig = buildOrbitStationRig(locationsRef.current, './textures/station', () => {
+      needsRenderRef.current = true;
+    });
+    if (restored) {
+      rig.rotatingRing.rotation.x = restored.ringSpinAngle;
+      rig.despunCore.rotation.x = restored.extSpinAngle;
+      rig.trrjMast.rotation.x = restored.extSpinAngle;
+    }
     scene.add(rig.root);
     rigRef.current = rig;
+    syncSharedCamera();
+
+    // Dedicated selection highlight group inside rotatingRing so it spins at 2.0 RPM automatically
+    const selGroup = new THREE.Group();
+    selGroup.renderOrder = 10;
+    rig.rotatingRing.add(selGroup);
+    selectionGroupRef.current = selGroup;
+
     applySunAngle(sunAngleRef.current);
 
     const resizeObserver = new ResizeObserver(() => {
@@ -235,10 +360,10 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
           continue;
         }
         const tram = trams[i];
-        // D1 Main Public & Cargo Trams glow along the outer hull rim (r = R_OUT + 0.09);
-        // D4 Secondary Trams glow faintly along the inner ceiling spine (r = R_IN - 0.06)
+        // D1 Main Public & Cargo Trams glow along the outer keel rim (r = R_OUT + 0.09);
+        // D4 Secondary Trams glow faintly along the inner coffer gallery floor (r = COFFER_FLOOR_R - 0.14)
         const isOuter = tram.deck === 1;
-        const r = isOuter ? ORBIT_RING_R_OUT + 0.09 : ORBIT_RING_R_IN - 0.06;
+        const r = isOuter ? ORBIT_RING_R_OUT + 0.09 : ORBIT_RING_COFFER_FLOOR_R - 0.14;
         const phi = ((tram.sector - 0.5) / SECTORS_COUNT) * Math.PI * 2;
         ringCoordToOrbitLocal(tram.sector, tram.lane + tram.laneOffset * 0.4, r, tramPos);
         slot.mesh.position.copy(tramPos);
@@ -272,19 +397,23 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
         const dTheta = OMEGA_2RPM * dt * sp;
 
         if (frameModeRef.current === 'free') {
-          rig.rotatingRing.rotation.x += dTheta;
+          rig.rotatingRing.rotation.x -= dTheta;
         } else {
-          rig.despunCore.rotation.x -= dTheta;
-          rig.trrjMast.rotation.x -= dTheta;
+          rig.despunCore.rotation.x += dTheta;
+          rig.trrjMast.rotation.x += dTheta;
         }
 
         if (previewTrrjRef.current) {
           trrjAngle += 0.22 * dt * sp;
-          rig.trrjMast.rotation.x =
-            frameModeRef.current === 'free' ? trrjAngle : rig.despunCore.rotation.x + trrjAngle;
-        } else if (frameModeRef.current === 'free' && Math.abs(trrjAngle) > 0.001) {
+          rig.trrjMast.rotation.x = rig.despunCore.rotation.x + trrjAngle;
+        } else if (Math.abs(trrjAngle) > 0.001) {
           trrjAngle *= 0.94;
-          rig.trrjMast.rotation.x = trrjAngle;
+          rig.trrjMast.rotation.x = rig.despunCore.rotation.x + trrjAngle;
+        }
+
+        if (sharedCameraRef?.current) {
+          sharedCameraRef.current.ringSpinAngle = rig.rotatingRing.rotation.x;
+          sharedCameraRef.current.extSpinAngle = rig.despunCore.rotation.x;
         }
 
         // Sync outer-rim tram running lights with live shared traffic simulation
@@ -326,24 +455,213 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
       }
 
       renderer.render(scene, camera);
+
+      // Update selection stick-and-balloon SVG overlay in lockstep with rotatingRing
+      const og = overlayGroupRef.current;
+      const anchorLocal = selectionAnchorLocalRef.current;
+      if (og) {
+        if (!anchorLocal) {
+          if (og.style.display !== 'none') og.style.display = 'none';
+        } else {
+          rig.rotatingRing.updateMatrixWorld(true);
+          tramPos.copy(anchorLocal).applyMatrix4(rig.rotatingRing.matrixWorld).project(camera);
+          const cw = container.clientWidth;
+          const ch = container.clientHeight;
+          const inFront = tramPos.z >= -1 && tramPos.z <= 1;
+          const ax = (tramPos.x * 0.5 + 0.5) * cw;
+          const ay = (-tramPos.y * 0.5 + 0.5) * ch;
+          if (!inFront || ax < -40 || ax > cw + 40 || ay < -40 || ay > ch + 40) {
+            if (og.style.display !== 'none') og.style.display = 'none';
+          } else {
+            if (og.style.display !== '') og.style.display = '';
+            const sideRight = ax < cw * 0.68;
+            const pillW = Number(og.getAttribute('data-pill-w') || 110);
+            const pillH = 22;
+            const elbowX = sideRight ? Math.min(cw - pillW - 14, ax + 34) : Math.max(pillW + 14, ax - 34);
+            const by = Math.max(24, Math.min(ch - 24, ay - 26));
+            const pillX = sideRight ? elbowX : elbowX - pillW;
+            overlayLineRef.current?.setAttribute(
+              'points',
+              `${ax.toFixed(1)},${ay.toFixed(1)} ${elbowX.toFixed(1)},${by.toFixed(1)} ${(sideRight ? pillX + 2 : pillX + pillW - 2).toFixed(1)},${by.toFixed(1)}`
+            );
+            overlayDotRef.current?.setAttribute('cx', ax.toFixed(1));
+            overlayDotRef.current?.setAttribute('cy', ay.toFixed(1));
+            overlayPillRef.current?.setAttribute(
+              'transform',
+              `translate(${pillX.toFixed(1)}, ${(by - pillH / 2).toFixed(1)})`
+            );
+          }
+        }
+      }
+
       needsRenderRef.current = false;
     };
     animate();
 
     return () => {
+      syncSharedCamera();
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       controls.dispose();
-      envTex.dispose();
-      rig.disposables.geometries.forEach((g) => g.dispose());
-      rig.disposables.materials.forEach((m) => m.dispose());
-      rig.disposables.textures.forEach((t) => t.dispose());
+      spaceEnv.dispose();
+      if (selectionGroupRef.current) {
+        disposeGroup(selectionGroupRef.current);
+        selectionGroupRef.current = null;
+      }
+      rig.dispose();
+      rigRef.current = null;
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
   }, []);
+
+  // Rebuild dashed x-ray wireframe hint inside rotatingRing whenever selectedLocation changes
+  useEffect(() => {
+    const selGroup = selectionGroupRef.current;
+    if (!selGroup) return;
+    disposeGroup(selGroup);
+    selectionAnchorLocalRef.current = null;
+
+    if (!selectedLocation) {
+      needsRenderRef.current = true;
+      return;
+    }
+
+    let frontDashedMat: THREE.LineDashedMaterial | null = null;
+    let xrayDashedMat: THREE.LineDashedMaterial | null = null;
+
+    const addDashedLines = (pts: THREE.Vector3[]) => {
+      if (pts.length === 0) return;
+      if (!frontDashedMat) {
+        frontDashedMat = new THREE.LineDashedMaterial({
+          color: 0xfbbf24,
+          transparent: true,
+          opacity: 0.95,
+          dashSize: 0.45,
+          gapSize: 0.3,
+          depthTest: true,
+          depthWrite: false,
+        });
+      }
+      if (!xrayDashedMat) {
+        xrayDashedMat = new THREE.LineDashedMaterial({
+          color: 0xf59e0b,
+          transparent: true,
+          opacity: 0.36,
+          dashSize: 0.35,
+          gapSize: 0.45,
+          depthTest: false,
+          depthWrite: false,
+        });
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const front = new THREE.LineSegments(geo, frontDashedMat);
+      front.computeLineDistances();
+      front.renderOrder = 11;
+      selGroup.add(front);
+
+      const xray = new THREE.LineSegments(geo.clone(), xrayDashedMat);
+      xray.computeLineDistances();
+      xray.renderOrder = 10;
+      selGroup.add(xray);
+    };
+
+    const isMarker = selectedLocation.layer === 'marker' || selectedLocation.type === 'marker';
+    const laneW = ORBIT_RING_INTERIOR_WIDTH / 6;
+    const deckDepth = (ORBIT_RING_HAB_R_OUT - ORBIT_RING_HAB_R_IN) / 4;
+
+    if (selectedLocation.zone === 'ring' && selectedLocation.sectorStart != null) {
+      const lanes = expandLanes(selectedLocation.laneStart, selectedLocation.laneEnd);
+      const decks = expandDecks(selectedLocation.deckStart, selectedLocation.deckEnd);
+      if (lanes.length > 0 && decks.length > 0) {
+        const lStart = laneIndex(lanes[0]);
+        const lEnd = laneIndex(lanes[lanes.length - 1]);
+        const dLo = Math.min(...decks);
+        const dHi = Math.max(...decks);
+        const segs = getSectorSegments(selectedLocation.sectorStart, selectedLocation.sectorEnd);
+
+        // Anchor selection wireframe precisely to the D1-D4 habitable core (R = 20.56..22.36) inside the armored 36 m hull
+        const rOut = ORBIT_RING_HAB_R_OUT - (dLo - 1) * deckDepth + 0.14;
+        const rIn = ORBIT_RING_HAB_R_OUT - dHi * deckDepth - 0.14;
+        const xMax = ORBIT_RING_INTERIOR_WIDTH / 2 - lStart * laneW + 0.1;
+        const xMin = ORBIT_RING_INTERIOR_WIDTH / 2 - (lEnd + 1) * laneW - 0.1;
+
+        if (isMarker) {
+          const anchor = new THREE.Vector3();
+          ringCoordToOrbitLocal(
+            selectedLocation.sectorStart,
+            (lStart + lEnd) / 2,
+            (rIn + rOut) / 2,
+            anchor
+          );
+          const sGeo = new THREE.SphereGeometry(0.42, 14, 12);
+          const sMat = new THREE.MeshBasicMaterial({
+            color: 0xfbbf24,
+            transparent: true,
+            opacity: 0.72,
+            depthTest: false,
+            depthWrite: false,
+          });
+          const sphere = new THREE.Mesh(sGeo, sMat);
+          sphere.position.copy(anchor);
+          sphere.renderOrder = 12;
+          selGroup.add(sphere);
+
+          const cr = 1.1;
+          addDashedLines([
+            anchor.clone().add(new THREE.Vector3(-cr, 0, 0)),
+            anchor.clone().add(new THREE.Vector3(cr, 0, 0)),
+            anchor.clone().add(new THREE.Vector3(0, -cr, 0)),
+            anchor.clone().add(new THREE.Vector3(0, cr, 0)),
+            anchor.clone().add(new THREE.Vector3(0, 0, -cr)),
+            anchor.clone().add(new THREE.Vector3(0, 0, cr)),
+          ]);
+          selectionAnchorLocalRef.current = anchor;
+        } else {
+          const allPts: THREE.Vector3[] = [];
+          for (const [s0, s1] of segs) {
+            allPts.push(...buildOrbitArcBoxPoints(xMin, xMax, rIn, rOut, s0, s1));
+          }
+          addDashedLines(allPts);
+
+          // Center anchor on first segment outer face for crisp stick attachment
+          const [as0, as1] = segs[0];
+          const midSec = (as0 + as1) / 2;
+          const midLane = (lStart + lEnd) / 2;
+          const anchor = new THREE.Vector3();
+          ringCoordToOrbitLocal(midSec, midLane, rOut, anchor);
+          selectionAnchorLocalRef.current = anchor;
+        }
+      }
+    } else if (selectedLocation.zone === 'transfer_ring' && selectedLocation.laneStart) {
+      const sp = SPOKES.find((s) => s.id === selectedLocation.laneStart?.toUpperCase());
+      if (sp) {
+        const phi = (sp.angleDeg * Math.PI) / 180;
+        const anchor = new THREE.Vector3(
+          ORBIT_TRANSFER_AIRLOCK_X,
+          -Math.cos(phi) * ORBIT_TRANSFER_R,
+          Math.sin(phi) * ORBIT_TRANSFER_R
+        );
+        const ringPts: THREE.Vector3[] = [];
+        const r = 1.45;
+        // Frame the Stellar-facing octagonal shuttle airlock collar in the YZ plane
+        for (let i = 0; i < 24; i++) {
+          const a0 = (i / 24) * Math.PI * 2;
+          const a1 = ((i + 1) / 24) * Math.PI * 2;
+          ringPts.push(
+            new THREE.Vector3(anchor.x, anchor.y + Math.cos(a0) * r, anchor.z + Math.sin(a0) * r),
+            new THREE.Vector3(anchor.x, anchor.y + Math.cos(a1) * r, anchor.z + Math.sin(a1) * r)
+          );
+        }
+        addDashedLines(ringPts);
+        selectionAnchorLocalRef.current = anchor;
+      }
+    }
+
+    needsRenderRef.current = true;
+  }, [selectedLocation]);
 
   // Update sun direction & planet terminator live when Sun slider moves
   useEffect(() => {
@@ -357,9 +675,10 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     const ctrls = controlsRef.current;
     if (!cam || !ctrls) return;
 
+    cam.up.set(0, 1, 0);
     if (presetTick.preset === 'hero') {
-      cam.position.set(20, 28, 206);
-      ctrls.target.set(-6, -3, 0);
+      cam.position.set(38, 26, 208);
+      ctrls.target.set(-6, -1, 0);
     } else if (presetTick.preset === 'ring') {
       cam.position.set(36, 16, 54);
       ctrls.target.set(-2, 0, 0);
@@ -375,7 +694,13 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     }
     ctrls.update();
     if (sharedCameraRef) {
-      sharedCameraRef.current = orbitToSharedView(cam.position, ctrls.target, cam.up);
+      sharedCameraRef.current = orbitToSharedView(
+        cam.position,
+        ctrls.target,
+        cam.up,
+        rigRef.current?.rotatingRing.rotation.x ?? 0,
+        rigRef.current?.despunCore.rotation.x ?? 0
+      );
     }
     needsRenderRef.current = true;
   }, [presetTick, sharedCameraRef]);
@@ -488,12 +813,77 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
         </div>
 
         <span className="mono-badge">
-          True 1:1 Scale (447.1 m × 74 m × 20 m) · Live CSV Skylights &amp; Outer Tram Beacons
+          White-Balanced PBR · Armored Rev. 4 Ring · Mullioned Skylights &amp; Live Tram Beacons
         </span>
       </div>
 
       <div className="orbit3d-stage">
         <div ref={mountRef} className="orbit3d-canvas" />
+        {selectedLocation && (() => {
+          const shortLbl = getShortLabel(selectedLocation, 18);
+          const coords = formatCoordSummary(selectedLocation);
+          const pillW = Math.max(76, Math.max(shortLbl.length, coords.length * 0.85) * 6.5 + 18);
+          return (
+            <svg className="orbit3d-overlay-svg" aria-hidden="true">
+              <g
+                ref={overlayGroupRef}
+                data-pill-w={pillW}
+                style={{ display: 'none' }}
+              >
+                <polyline
+                  ref={overlayLineRef}
+                  points="0,0 0,0 0,0"
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth={1.7}
+                  strokeOpacity={0.92}
+                />
+                <circle
+                  ref={overlayDotRef}
+                  cx={0}
+                  cy={0}
+                  r={3.2}
+                  fill="#fbbf24"
+                  stroke="#0b1220"
+                  strokeWidth={1.2}
+                />
+                <g ref={overlayPillRef} transform="translate(0, 0)">
+                  <rect
+                    x={0}
+                    y={0}
+                    width={pillW}
+                    height={22}
+                    rx={11}
+                    fill="rgba(7, 11, 20, 0.86)"
+                    stroke="#f59e0b"
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={pillW / 2}
+                    y={10.5}
+                    textAnchor="middle"
+                    fill="#f8fafc"
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {shortLbl}
+                  </text>
+                  <text
+                    x={pillW / 2}
+                    y={18.5}
+                    textAnchor="middle"
+                    fill="#fbbf24"
+                    fontSize="7.5"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {coords}
+                  </text>
+                </g>
+              </g>
+            </svg>
+          );
+        })()}
       </div>
     </div>
   );

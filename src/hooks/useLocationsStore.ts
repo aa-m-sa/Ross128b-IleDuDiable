@@ -13,7 +13,7 @@ export type SyncStatus =
 
 const MAX_HISTORY = 50;
 
-interface HistoryState {
+export interface HistoryState {
   locations: StationLocation[];
   past: StationLocation[][];
   future: StationLocation[][];
@@ -21,18 +21,21 @@ interface HistoryState {
   mutationSeq: number;
 }
 
-type HistoryAction =
+export type HistoryAction =
   | { type: 'LOAD_EXTERNAL'; locations: StationLocation[] }
   | { type: 'COMMIT'; updater: (prev: StationLocation[]) => StationLocation[] }
   | { type: 'UNDO' }
   | { type: 'REDO' };
 
-function historyReducer(state: HistoryState, action: HistoryAction): HistoryState {
+export function historyReducer(state: HistoryState, action: HistoryAction): HistoryState {
   switch (action.type) {
     case 'LOAD_EXTERNAL':
+      // Reset undo/redo stacks on external disk reload so Ctrl+Z never reverts disk edits to stale snapshots
       return {
         ...state,
         locations: action.locations,
+        past: [],
+        future: [],
       };
     case 'COMMIT': {
       const next = action.updater(state.locations);
@@ -167,16 +170,20 @@ export function useLocationsStore() {
   // Live reload when CSV is edited externally (VS Code, LibreOffice, etc.)
   useEffect(() => {
     if (!import.meta.hot) return;
+    let statusTimer: number | null = null;
     const handler = (payload: { content: string; path: string }) => {
       dispatch({ type: 'LOAD_EXTERNAL', locations: parseLocationsCsv(payload.content) });
       setSyncStatus('external-update');
       setSyncMessage(`Reloaded from disk (${new Date().toLocaleTimeString()})`);
-      window.setTimeout(() => {
+      if (statusTimer !== null) window.clearTimeout(statusTimer);
+      statusTimer = window.setTimeout(() => {
+        statusTimer = null;
         setSyncStatus((cur) => (cur === 'external-update' ? 'synced' : cur));
       }, 2500);
     };
     import.meta.hot.on('csv:updated', handler);
     return () => {
+      if (statusTimer !== null) window.clearTimeout(statusTimer);
       import.meta.hot?.off('csv:updated', handler);
     };
   }, []);

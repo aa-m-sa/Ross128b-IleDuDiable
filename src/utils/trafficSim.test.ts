@@ -165,4 +165,78 @@ describe('StationTrafficSim', () => {
       expect(t.sector).toBeLessThanOrEqual(36);
     }
   });
+
+  it('gives Spokes C and D a Deck 4 elevator stop while Spokes A and B stop at Transfer, D3, and D1', () => {
+    const sim = new StationTrafficSim(locations, connections, null, 20);
+    const stopsByAngle = new Map<number, number[]>();
+    for (const ev of sim.spokeElevators) {
+      stopsByAngle.set(ev.spokeAngleDeg, ev.stops);
+    }
+
+    // Spoke A (0°) & Spoke B (90°): 3 stops (Transfer Ring, D3, D1)
+    expect(stopsByAngle.get(0)).toHaveLength(3);
+    expect(stopsByAngle.get(90)).toHaveLength(3);
+
+    // Spoke C (180°) & Spoke D (270°): 4 stops including D4 (0.72)
+    expect(stopsByAngle.get(180)).toHaveLength(4);
+    expect(stopsByAngle.get(270)).toHaveLength(4);
+    expect(stopsByAngle.get(180)).toContain(0.72);
+    expect(stopsByAngle.get(270)).toContain(0.72);
+  });
+
+  it('clears interior pedestrians cleanly on deselection without resetting trams or elevators', () => {
+    const firstBuilding = locations.find(
+      (l) => l.zone === 'ring' && l.layer === 'structure' && l.type !== 'marker'
+    )!;
+    const sim = new StationTrafficSim(locations, connections, firstBuilding.id, 40);
+    expect(sim.pedestrians.some((p) => p.isInterior)).toBe(true);
+
+    for (let i = 0; i < 20; i++) sim.step(0.05);
+    const tramsBefore = sim.trams.map((t) => t.sector);
+    const elevsBefore = sim.spokeElevators.map((e) => e.radialT);
+
+    sim.updateSelectedLocation(locations, connections, null);
+    expect(sim.pedestrians.some((p) => p.isInterior)).toBe(false);
+    expect(sim.trams.map((t) => t.sector)).toEqual(tramsBefore);
+    expect(sim.spokeElevators.map((e) => e.radialT)).toEqual(elevsBefore);
+  });
+
+  it('interpolates pedestrians smoothly across the Sector 48 -> 1 wrap-around seam and handles empty layouts', () => {
+    const ringBlvd = {
+      id: 'blvd-wrap',
+      zone: 'ring' as const,
+      sectorStart: 1,
+      sectorEnd: 48,
+      laneStart: 'C',
+      laneEnd: 'C',
+      deckStart: 1 as const,
+      deckEnd: 1 as const,
+      name: 'Wrap Blvd',
+      shortName: '',
+      type: 'walkway' as const,
+      layer: 'artery' as const,
+      notes: '',
+    };
+    const sim = new StationTrafficSim([ringBlvd], [], null, 10);
+    const seamEdgeIdx = sim.edges.findIndex(
+      (e) =>
+        (Math.round(e.from.sector) === 48 && Math.round(e.to.sector) === 1) ||
+        (Math.round(e.from.sector) === 1 && Math.round(e.to.sector) === 48)
+    );
+    expect(seamEdgeIdx).toBeGreaterThanOrEqual(0);
+
+    // Midpoint (t = 0.5) of a 48 <-> 1 seam edge must lie near 48.5..49 or 1..1.5, never near Sector 24!
+    const ped = { ...sim.pedestrians[0], edgeIdx: seamEdgeIdx, t: 0.5, lateralOffset: 0 };
+    const mid = sim.getPedestrianPoint(ped);
+    expect(mid.sector > 47.5 || mid.sector < 1.5).toBe(true);
+
+    // Empty layout must initialize and step without throwing or producing NaNs
+    const emptySim = new StationTrafficSim([], [], null, 15);
+    expect(() => {
+      for (let i = 0; i < 10; i++) emptySim.step(0.05);
+    }).not.toThrow();
+    for (const t of emptySim.trams) {
+      expect(Number.isFinite(t.sector)).toBe(true);
+    }
+  });
 });

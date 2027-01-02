@@ -15,7 +15,7 @@ import { SvgScaleBar } from './SvgScaleBar';
 import { expandDecks, expandSectors, formatCoordSummary, getShortLabel } from '../utils/geometry';
 import type { LabelMode } from './UnrolledPlanView';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
-import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
+import { getTramPalette, observeCanvasStageResize, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 interface AxialRingViewProps {
   locations: StationLocation[];
@@ -145,7 +145,7 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
     const canvas = simCanvasRef.current;
     if (!canvas) return;
 
-    return trafficSim.subscribe((sim) => {
+    const renderTick = (sim: typeof trafficSim.simRef.current) => {
       const ctx = prepareCanvasForSvg(canvas, svgElRef.current, VIEW_W, VIEW_H);
       if (!ctx) return;
 
@@ -206,7 +206,16 @@ const AxialRingViewInner: React.FC<AxialRingViewProps> = ({
         ctx.fill();
         ctx.stroke();
       }
-    });
+    };
+
+    const unsubSim = trafficSim.subscribe(renderTick);
+    const unsubResize = observeCanvasStageResize(svgElRef.current, () =>
+      renderTick(trafficSim.simRef.current)
+    );
+    return () => {
+      unsubSim();
+      unsubResize();
+    };
   }, [trafficSim, sectorAngle, outerHullR]);
 
   // Map each (sector, deck) to the primary non-artery, non-marker location occupying it

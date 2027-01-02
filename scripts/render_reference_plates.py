@@ -28,8 +28,8 @@ from xml.sax.saxutils import escape
 
 @dataclass(frozen=True)
 class StationSpec:
-    # Radiation shadow cone
-    cone_half_angle_deg: float = 13.3
+    # Radiation shadow cone (Rev. 4.1: 13.7° encloses full 464 m × 80 m armored ring even at Boom edge z=960 m)
+    cone_half_angle_deg: float = 13.7
 
     # Axial stationing z (meters from reactor core apex z=0)
     z_reactor: Tuple[float, float] = (0.0, 35.0)
@@ -38,9 +38,13 @@ class StationSpec:
     z_loop3: Tuple[float, float] = (245.0, 665.0)
     z_ind_bay: Tuple[float, float] = (680.0, 950.0)
     z_ring_center: float = 1000.0
-    ring_axial_width: float = 74.0
-    ring_diameter: float = 447.1
-    ring_radial_depth: float = 18.0
+    # Exterior armored hull envelope (48 chunky modular segments): 80 m axial × 36 m radial
+    ring_axial_width: float = 80.0
+    ring_hab_axial_width: float = 74.0
+    ring_diameter: float = 464.0           # R_out = 232.0 m (ext. keel extremities)
+    ring_d1_diameter: float = 447.1        # R_D1  = 223.56 m (exact 1.00 g at 2.00 RPM)
+    ring_radial_depth: float = 36.0        # R_in  = 196.0 m (Partial D5 coffer rim) to R_out = 232.0 m
+    ring_hab_radial_depth: float = 18.0    # D1-D4 habitable core (R = 205.56..223.56 m)
 
     z_transfer_ring: Tuple[float, float] = (1045.0, 1065.0)
     transfer_ring_radius: float = 30.0
@@ -108,8 +112,10 @@ FILL_SHIP = "#ECEFF2"
 
 def verify_spec(spec: StationSpec) -> None:
     """Assert key hard-SF clearances before rendering."""
-    ring_margin = spec.cone_radius(spec.z_ring_center) - spec.ring_radius
-    assert ring_margin > 10.0, f"Ring violates shadow cone: margin={ring_margin:.1f} m"
+    z_boom_rim = spec.z_ring_center - spec.ring_axial_width / 2.0
+    ring_boom_margin = spec.cone_radius(z_boom_rim) - spec.ring_radius
+    ring_center_margin = spec.cone_radius(spec.z_ring_center) - spec.ring_radius
+    assert ring_boom_margin > 1.5, f"Ring Boom edge violates shadow cone: margin={ring_boom_margin:.1f} m"
     l3_avg_span = 2.0 * (spec.cone_radius(0.5 * sum(spec.z_loop3)) - 18.0)
     l3_env = l3_avg_span * (spec.z_loop3[1] - spec.z_loop3[0])
     l2_avg_span = 2.0 * (spec.cone_radius(0.5 * sum(spec.z_loop2)) - 15.0)
@@ -120,7 +126,7 @@ def verify_spec(spec: StationSpec) -> None:
     assert l2_env > 157400, f"Loop 2 envelope too small: {l2_env:.0f} m^2"
     assert l1_env > 93800, f"Loop 1 envelope too small: {l1_env:.0f} m^2"
     print(
-        f"[verify] Ring cone margin: +{ring_margin:.1f} m/side | "
+        f"[verify] Ring cone margin: +{ring_boom_margin:.1f} m at Boom rim (+{ring_center_margin:.1f} m at center) | "
         f"Loop 3 env: {l3_env:,.0f} m² (req 71,300) | "
         f"Loop 2 env: {l2_env:,.0f} m² (req 157,400) | "
         f"Loop 1 env: {l1_env:,.0f} m² (req 93,800) | "
@@ -553,9 +559,9 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg = SvgCanvas(W, H)
     svg.draw_plate_frame(
         title="ROSS 128 b ORBITAL STATION — ÎLE DU DIABLE",
-        subtitle="400 MWe  |  10,000 POP  |  1 g RING  |  REV. 4 (SYNTHESIS)",
+        subtitle="400 MWe  |  10,000 POP  |  1 g RING (464 m EXT. / 447.1 m D1)  |  REV. 4.1 (SYNTHESIS)",
         doc_kind="TECHNICAL MONOGRAPH / SYSTEM ARCHITECTURE PLATE",
-        dwg_no="R128-ST-004",
+        dwg_no="R128-ST-004 REV. 4.1",
         extra_meta="1:1 TRUE AXIAL (0.54 px/m)",
     )
 
@@ -577,7 +583,7 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg.line(zx(0), yc, zx(z_cone_end), yc + r_cone_end, stroke=INK, sw=1.15, dash="7,5")
     # Label along top cone line in clean open space above Industrial Bay
     ang_deg = -spec.cone_half_angle_deg
-    svg.text(zx(735), yc - spec.cone_radius(735) * sc - 9, "13.3° SHADOW CONE (ALL MASS ENCLOSED)",
+    svg.text(zx(735), yc - spec.cone_radius(735) * sc - 9, "13.7° SHADOW CONE (ALL MASS ENCLOSED)",
              size=9.5, weight="bold", anchor="middle", family=FONT_NARROW, rotate=ang_deg)
 
     # --- 2. Reactor Core (z = 0..35 m) & Shadow Shield (z = 35..45 m) ---
@@ -642,22 +648,34 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
         svg.rect(zx(spec.z_ring_center) - 18, my - 6.5, 11, 13, fill=FILL_MID, stroke=INK, sw=0.85, rx=2)
         svg.circle(zx(spec.z_ring_center) + 14, my, 5.8, fill="#FFFFFF", stroke=INK, sw=0.85)
 
-    # Habitat ring outer shell (top & bottom cross-section blocks + connecting vertical side facade)
-    # Faint facade lines representing the ring curving behind/in front of spokes
-    svg.rect(rx_left, yc - r_outer, rw, 2 * r_outer, fill="none", stroke=INK, sw=1.6, rx=5)
-    # Top hull block cutaway (74m x 18m)
-    svg.rect(rx_left, yc - r_outer, rw, r_outer - r_inner, fill="url(#hatch45)", stroke=INK, sw=1.6, rx=3)
-    svg.rect(rx_left + 3, yc - r_outer + 3, rw - 6, r_outer - r_inner - 6, fill="#FFFFFF", stroke=INK, sw=0.9)
-    # Bottom hull block cutaway
-    svg.rect(rx_left, yc + r_inner, rw, r_outer - r_inner, fill="url(#hatch45)", stroke=INK, sw=1.6, rx=3)
-    svg.rect(rx_left + 3, yc + r_inner + 3, rw - 6, r_outer - r_inner - 6, fill="#FFFFFF", stroke=INK, sw=0.9)
-    # Internal deck/lane grid lines inside top & bottom cutaways
-    for y_base in (yc - r_outer + 3, yc + r_inner + 3):
-        bh = r_outer - r_inner - 6
+    # Habitat ring outer shell (top & bottom 80 m × 36 m armored cutaway showing D0, D1-D4 core & Partial D5 coffer bay!)
+    svg.rect(rx_left, yc - r_outer, rw, 2 * r_outer, fill="none", stroke=INK, sw=1.6, rx=4)
+    # Top hull block cutaway (outer keel at top, Partial D5 coffer opening facing inward at bottom)
+    top_h = r_outer - r_inner
+    svg.rect(rx_left, yc - r_outer, rw, top_h, fill="url(#hatch45)", stroke=INK, sw=1.6, rx=2.5)
+    # Habitable core D1-D4 inside top cutaway + Partial D5 coffer recess at inner edge
+    hab_pad_x = rw * (3.0 / 80.0)
+    hab_top_y = yc - r_outer + top_h * (8.44 / 36.0)
+    hab_h = top_h * (18.0 / 36.0)
+    coffer_w = rw * (46.0 / 80.0)
+    coffer_h = top_h * (7.36 / 36.0)
+    svg.rect(rx_left + hab_pad_x, hab_top_y, rw - 2 * hab_pad_x, hab_h, fill="#FFFFFF", stroke=INK, sw=0.85)
+    svg.rect(rx_left + (rw - coffer_w) / 2.0, yc - r_inner - coffer_h, coffer_w, coffer_h + 0.5,
+             fill="#FFFFFF", stroke=INK, sw=0.85)
+
+    # Bottom hull block cutaway (outer keel at bottom, Partial D5 coffer opening facing inward at top)
+    svg.rect(rx_left, yc + r_inner, rw, top_h, fill="url(#hatch45)", stroke=INK, sw=1.6, rx=2.5)
+    hab_bot_y = yc + r_outer - top_h * (8.44 / 36.0) - hab_h
+    svg.rect(rx_left + hab_pad_x, hab_bot_y, rw - 2 * hab_pad_x, hab_h, fill="#FFFFFF", stroke=INK, sw=0.85)
+    svg.rect(rx_left + (rw - coffer_w) / 2.0, yc + r_inner - 0.5, coffer_w, coffer_h + 0.5,
+             fill="#FFFFFF", stroke=INK, sw=0.85)
+
+    # Internal lane/deck grid lines inside top & bottom habitable cores
+    for y_base in (hab_top_y, hab_bot_y):
         for k in range(1, 6):
-            lx = rx_left + 3 + k * (rw - 6) / 6.0
-            svg.line(lx, y_base, lx, y_base + bh, stroke=INK_SOFT, sw=0.5)
-        svg.line(rx_left + 3, y_base + bh * 0.5, rx_right - 3, y_base + bh * 0.5, stroke=INK_SOFT, sw=0.5)
+            lx = rx_left + hab_pad_x + k * (rw - 2 * hab_pad_x) / 6.0
+            svg.line(lx, y_base, lx, y_base + hab_h, stroke=INK_SOFT, sw=0.45)
+        svg.line(rx_left + hab_pad_x, y_base + hab_h * 0.5, rx_right - hab_pad_x, y_base + hab_h * 0.5, stroke=INK_SOFT, sw=0.45)
 
     # Central unpressurized bearing hub
     svg.rect(rx_left - 4, yc - 18, rw + 8, 36, fill=FILL_MID, stroke=INK, sw=1.35, rx=3)
@@ -764,7 +782,7 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg.leader((zx(-2), yc - 24), (zx(-20), yc - 84), (zx(-60), yc - 84),
                "REACTOR CORE\n1,333 MWth", anchor="end")
     svg.leader((zx(50), yc - 21), (zx(75), yc - 104), (zx(98), yc - 104),
-               "SHADOW SHIELD\n333 t (2.70 m PACK)", anchor="start")
+               "SHADOW SHIELD\n355 t (2.70 m PACK)", anchor="start")
     svg.leader((zx(455), yc - 0.5 * (r3_1 + r3_2)), (zx(410), yc - 134), (zx(390), yc - 134),
                "LOOP 3: 350°C / 71,300 m²\n(FIXED BOOM FINS)", anchor="end")
     svg.leader((zx(370), yc + 9.5), (zx(315), yc + 114), (zx(295), yc + 114),
@@ -772,9 +790,9 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg.leader((zx(780), yc + 66), (zx(710), yc + 150), (zx(688), yc + 150),
                "ZERO-G INDUSTRIAL &\nD-T FUEL BAY (350 MWe)\n& BULK TANKER BERTHS", anchor="end")
 
-    # Ring vertical diameter & axial width dimensions
-    svg.dim_v(rx_left - 24, yc - r_outer, yc + r_outer, "447.1 m\nDIA.", ext_x=rx_left - 3, size=9.8, side="left")
-    svg.dim_h(rx_left, rx_right, yc + r_outer + 22, "74 m", ext_y=yc + r_outer + 4, size=9.5, label_above=False)
+    # Ring vertical exterior diameter & axial width dimensions
+    svg.dim_v(rx_left - 20, yc - r_outer, yc + r_outer, "464 m EXT.\n(447.1 m D1)", ext_x=rx_left - 3, size=8.6, side="left")
+    svg.dim_h(rx_left, rx_right, yc + r_outer + 22, "80 m", ext_y=yc + r_outer + 4, size=9.5, label_above=False)
 
     # Spoke D callout
     svg.leader((zx(spec.z_ring_center) - 18, yc + 86), (zx(910), yc + 188), (zx(892), yc + 188),
@@ -807,7 +825,7 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
                "LOOP 1: 7°C / 93,800 m²\n(TWO-PHASE NH₃)", anchor="start")
 
     # Axial scale bar under elevation (cleanly below cone tip!)
-    sb_y = 562.0
+    sb_y = 569.0
     svg.line(zx(0), sb_y, zx(1850), sb_y, stroke=INK_SOFT, sw=0.8)
     for zm in (0, 500, 1000, 1230, 1440, 1850):
         xx = zx(zm)
@@ -822,7 +840,7 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg.text(bx1 + 12, by1 + 21, "AXIAL VIEW (FROM FORWARD POLE — HUB NTS)", size=11.6, weight="bold", family=FONT_NARROW)
 
     acx, acy = bx1 + 228.0, by1 + 148.0
-    ar_out, ar_in, ar_tr = 94.0, 84.0, 17.5
+    ar_out, ar_in, ar_tr = 94.0, 79.4, 17.5
 
     # Shaded safe radial approach hemispheres (±65° around horizontal, leaving ±25° keep-out around vertical TRRJ plane)
     for side in (-1, 1):
@@ -949,53 +967,106 @@ def render_plate_1_architecture(spec: StationSpec) -> SvgCanvas:
     svg.text(bx2 + 488, dyc + 4, "LOOP 2", size=8.5, weight="bold", anchor="middle", family=FONT_NARROW)
 
     # =========================================================================
-    # BOTTOM INSET 3: HULL SECTION (74 m × 18 m)
+    # BOTTOM INSET 3: ARMORED HULL SECTION (80 m × 36 m EXT. | 74 m × 18 m D1–D4)
     # =========================================================================
     bx3, by3, bw3, bh3 = 1084.0, 588.0, 476.0, 272.0
     svg.rect(bx3, by3, bw3, bh3, fill="#FFFFFF", stroke=INK, sw=1.35)
-    svg.text(bx3 + 12, by3 + 21, "HULL SECTION (74 m × 18 m, 1.3× V. EXAG.) — 576 BLOCKS", size=11.2, weight="bold", family=FONT_NARROW)
+    svg.text(bx3 + 12, by3 + 21, "HULL SECTION (80 m × 36 m EXT. | 74 m × 18 m D1–D4) — 48 MODULES", size=10.6, weight="bold", family=FONT_NARROW)
 
-    # Draw crisp scaled 74m x 18m cross-section (scale: 4.5 px/m -> 333 x 81 px, padded visually to 340 x 110 for clear 4-deck detail)
-    hx, hy, hw, hh = bx3 + 64.0, by3 + 82.0, 336.0, 108.0
-    # Outer 1.7 m bulk radiation shield
-    svg.rect(hx, hy, hw, hh, fill="url(#hatch45)", stroke=INK, sw=1.8, rx=9)
-    # Inner pressure hull
-    pad = 10.0
-    svg.rect(hx + pad, hy + pad, hw - 2 * pad, hh - 2 * pad, fill="#FFFFFF", stroke=INK, sw=1.25, rx=4)
+    # True-proportion 80 m × 36 m exterior cross-section (scale: 4.05 px/m -> 324.0 × 145.8 px)
+    sc_h = 4.05
+    hw = 80.0 * sc_h          # 324.0 px
+    hh = 36.0 * sc_h          # 145.8 px
+    hx = bx3 + 64.0
+    hy = by3 + 64.0           # y=hy is R_in=196.0 m (Partial D5 inner coffer rim), y=hy+hh is R_out=232.0 m (Outer keel)
 
-    # 6 Lanes (A..F) x 4 Decks (D4 top -> D1 bottom)
-    iw, ih = hw - 2 * pad, hh - 2 * pad
+    # Key radial boundaries measured inward from top (R_in = 196.0 m -> y = hy):
+    y_coffer_floor = hy + 7.36 * sc_h        # R = 203.36 m (coffer bay floor / skylight glazing plane)
+    y_d4_top = hy + 9.56 * sc_h              # R = 205.56 m (D4 ceiling)
+    y_d1_bot = hy + 27.56 * sc_h             # R = 223.56 m (D1 floor, 1.00 g)
+    y_d0_bot = hy + 30.06 * sc_h             # R = 226.06 m (D0 technical bilge floor, 1.01 g)
+    y_shield_bot = hy + 32.56 * sc_h         # R = 228.56 m (outer 4.5 t/m² shield boundary)
+    y_keel_bot = hy + hh                     # R = 232.00 m (outer beveled armor keel)
+
+    side_pad = 3.0 * sc_h                    # 3.0 m shielded flat-beveled sidewall per side
+    sh_w = 17.0 * sc_h                       # 17.0 m Partial D5 shoulder wall per side (leaves 46 m central coffer bay!)
+    ch = 2.2 * sc_h                          # 45° beveled outer armor corner chamfer
+
+    # Outer flat-beveled modular armored hull silhouette (polygon with 45° corner chamfers & recessed central coffer bay!)
+    outer_poly = [
+        (hx + ch, hy),
+        (hx + sh_w, hy),
+        (hx + sh_w, y_coffer_floor),
+        (hx + hw - sh_w, y_coffer_floor),
+        (hx + hw - sh_w, hy),
+        (hx + hw - ch, hy),
+        (hx + hw, hy + ch),
+        (hx + hw, y_keel_bot - ch),
+        (hx + hw - ch, y_keel_bot),
+        (hx + ch, y_keel_bot),
+        (hx, y_keel_bot - ch),
+        (hx, hy + ch),
+    ]
+    svg.polygon(outer_poly, fill="url(#hatch45)", stroke=INK, sw=1.8)
+
+    # Outer armored exoskeleton keel band (R = 228.56..232.0 m)
+    svg.line(hx + 2, y_shield_bot, hx + hw - 2, y_shield_bot, stroke=INK, sw=0.9, dash="3,2")
+
+    # Partial D5 shoulder utility corridors inside the 17 m Stellar & Boom coffer borders
+    for sx_box in (hx + side_pad, hx + hw - sh_w + 3.0):
+        sw_box = sh_w - side_pad - 3.0
+        svg.rect(sx_box, hy + 5.5, sw_box, (y_coffer_floor - hy) - 7.5, fill=FILL_LIGHT, stroke=INK, sw=0.85)
+    svg.text(hx + sh_w * 0.52, hy + (y_coffer_floor - hy) * 0.56, "D5 UTIL", size=7.2, weight="bold", anchor="middle", family=FONT_NARROW)
+    svg.text(hx + hw - sh_w * 0.52, hy + (y_coffer_floor - hy) * 0.56, "D5 UTIL", size=7.2, weight="bold", anchor="middle", family=FONT_NARROW)
+
+    # Recessed framed D4 Skylight pane resting at the bottom of the 46 m coffered bay (R = 203.4 m)
+    sky_x = hx + sh_w + 18.0
+    sky_w = (hw - 2 * sh_w) - 36.0
+    svg.rect(sky_x, y_coffer_floor - 3.0, sky_w, 5.2, fill="#FFFFFF", stroke=INK, sw=1.2)
+    for mx in range(1, 5):
+        svg.line(sky_x + mx * sky_w / 5.0, y_coffer_floor - 3.0, sky_x + mx * sky_w / 5.0, y_coffer_floor + 2.2, stroke=INK, sw=0.7)
+    svg.text(hx + hw / 2.0, y_coffer_floor - 9.0, "COFFERED BAY (46 m × 7.4 m) + D4 SKYLIGHT", size=7.6, weight="bold", anchor="middle", family=FONT_NARROW)
+
+    # Deck 0 Technical Bilge (R = 223.56..226.06 m, 2.5 m)
+    iw = hw - 2 * side_pad
+    svg.rect(hx + side_pad, y_d1_bot, iw, y_d0_bot - y_d1_bot, fill=FILL_MID, stroke=INK, sw=0.95)
+    for k in range(1, 12):
+        svg.line(hx + side_pad + k * iw / 12.0, y_d1_bot, hx + side_pad + k * iw / 12.0, y_d0_bot, stroke=INK_SOFT, sw=0.45)
+    svg.text(hx + hw / 2.0, y_d0_bot - 2.0, "D0 TECH BILGE (2.5 m · KEEL · BALLAST · HVDC · NH₃)", size=6.7, weight="bold", anchor="middle", family=FONT_NARROW, bg_pad=0.8)
+
+    # Habitable Core D1-D4 (74 m × 18 m, 6 Lanes A..F × 4 Decks)
+    ih = y_d1_bot - y_d4_top
+    svg.rect(hx + side_pad, y_d4_top, iw, ih, fill="#FFFFFF", stroke=INK, sw=1.25)
     lw, dh = iw / 6.0, ih / 4.0
     lane_names = ["A", "B", "C", "D", "E", "F"]
     for c in range(6):
-        lx = hx + pad + c * lw
+        lx = hx + side_pad + c * lw
         if c > 0:
-            svg.line(lx, hy + pad, lx, hy + pad + ih, stroke=INK, sw=1.0)
-        svg.text(lx + lw / 2.0, hy - 6, f"LANE {lane_names[c]}", size=8.4, weight="bold", anchor="middle", family=FONT_NARROW)
+            svg.line(lx, y_d4_top, lx, y_d4_top + ih, stroke=INK, sw=0.9)
+        svg.text(lx + lw / 2.0, hy - 5.5, f"L{lane_names[c]}", size=7.6, weight="bold", anchor="middle", family=FONT_NARROW)
         for r in range(4):
-            dy = hy + pad + r * dh
+            dy = y_d4_top + r * dh
             if c == 0 and r > 0:
-                svg.line(hx + pad, dy, hx + pad + iw, dy, stroke=INK, sw=0.9)
-            # Subtle architectural interior block silhouettes inside each airtight cell
-            svg.rect(lx + 4, dy + 4, lw - 8, dh - 8, fill=FILL_LIGHT if (c in (2, 3) and r == 1) else "#FFFFFF",
-                     stroke=INK_FAINT, sw=0.55)
-            # Small interior partitions
-            svg.line(lx + lw * 0.45, dy + 4, lx + lw * 0.45, dy + dh - 4, stroke=INK_FAINT, sw=0.45)
+                svg.line(hx + side_pad, dy, hx + side_pad + iw, dy, stroke=INK, sw=0.8)
+            svg.rect(lx + 3, dy + 3, lw - 6, dh - 6, fill=FILL_LIGHT if (c in (2, 3) and r == 0) else "#FFFFFF",
+                     stroke=INK_FAINT, sw=0.5)
 
-    # Dimensions & gravity labels
-    svg.dim_h(hx, hx + hw, by3 + 52, "74 m  |  LANE A (STELLAR) TO LANE F (BOOM)", ext_y=hy - 2, size=8.8)
-    svg.dim_v(hx - 18, hy, hy + hh, "18 m", ext_x=hx - 2, size=9.2, side="left")
-    # Gravity gradient on right
-    gx = hx + hw + 18
-    svg.text(gx + 2, hy + 16, "D4: 0.95 g", size=8.8, weight="bold", family=FONT_NARROW)
-    svg.line(gx + 22, hy + 26, gx + 22, hy + hh - 26, stroke=INK, sw=1.1, marker_end="arrow-sm")
-    svg.text(gx + 2, hy + hh - 8, "D1: 1.00 g", size=8.8, weight="bold", family=FONT_NARROW)
+    # Dimensions & gravity gradient
+    svg.dim_h(hx, hx + hw, by3 + 41, "80 m EXT.  (74 m HABITABLE: LANE A STELLAR → LANE F BOOM)", ext_y=hy - 2, size=7.8)
+    svg.dim_v(hx - 16, hy, y_keel_bot, "36 m\nEXT.", ext_x=hx - 2, size=8.6, side="left")
 
-    # Bottom callouts on Hull Section (cleanly outside leader elbows)
-    svg.leader((hx + hw * 0.34, hy + hh - 10), (bx3 + 210, by3 + 232), (bx3 + 206, by3 + 232),
-               "48 SECTORS × 6 LANES × 4 DECKS\n= 576 AIRTIGHT BLOCKS", anchor="end", size=8.6)
-    svg.leader((hx + hw * 0.80, hy + hh - 2), (bx3 + 358, by3 + 232), (bx3 + 362, by3 + 232),
-               "4.5 t/m² BULK\nSHIELD (1.7 m)", anchor="start", size=8.6)
+    gx = hx + hw + 10
+    svg.text(gx, hy + 10, "D5: 0.88 g", size=7.8, weight="bold", fill=INK_SOFT, family=FONT_NARROW)
+    svg.text(gx, y_d4_top + 9, "D4: 0.95 g", size=8.2, weight="bold", family=FONT_NARROW)
+    svg.line(gx + 22, y_d4_top + 15, gx + 22, y_d1_bot - 14, stroke=INK, sw=1.0, marker_end="arrow-sm")
+    svg.text(gx, y_d1_bot - 2, "D1: 1.00 g", size=8.2, weight="bold", family=FONT_NARROW)
+    svg.text(gx, y_keel_bot - 2, "D0: 1.01 g", size=7.8, weight="bold", fill=INK_SOFT, family=FONT_NARROW)
+
+    # Bottom callouts on Hull Section (routed cleanly outside D0 bilge label!)
+    svg.leader((hx + hw * 0.14, y_d1_bot - 5), (bx3 + 196, by3 + 240), (bx3 + 192, by3 + 240),
+               "576 AIRTIGHT BLOCKS (D1–D4)\n48 SECTORS × 6 LANES × 4 DECKS", anchor="end", size=8.0)
+    svg.leader((hx + hw * 0.84, y_keel_bot - 4), (bx3 + 356, by3 + 240), (bx3 + 360, by3 + 240),
+               "4.5 t/m² BULK SHIELD\n+ KEEL ARMOR (5.9 m)", anchor="start", size=8.0)
 
     return svg
 
@@ -1393,8 +1464,8 @@ def render_plate_2_detail(spec: StationSpec) -> SvgCanvas:
     svg.draw_plate_frame(
         title="ROSS 128 b ORBITAL STATION — ÎLE DU DIABLE",
         subtitle="2.0 RPM HELICAL SPIN-MATCH DOCKING & SPOKE D LOWER-g INDUSTRY",
-        doc_kind="OPERATIONAL & DOCKING DETAIL PLATE (REV. 4 SYNTHESIS)",
-        dwg_no="R128-ST-005 REV. 4",
+        doc_kind="OPERATIONAL & DOCKING DETAIL PLATE (REV. 4.1 SYNTHESIS)",
+        dwg_no="R128-ST-005 REV. 4.1",
         extra_meta="TRUE 1:1 3D ISO + AXIAL",
     )
 
@@ -1458,7 +1529,7 @@ def render_plate_2_detail(spec: StationSpec) -> SvgCanvas:
 
     pA_ring = scene_full.project((0.0, -spec.ring_radius, 0.0))
     svg.leader(pA_ring, (lx1 + 332, ly1_top + 322), (lx1 + 326, ly1_top + 322),
-               "447.1 m RING", anchor="end", size=7.8)
+               "464 m EXT. RING\n(447.1 m D1 · 36×80 m)", anchor="end", size=7.5)
 
     pA_dock = scene_full.project((102.0, 14.0, zp(1305.0)))
     svg.leader(pA_dock, (lx1 + 495, ly1_top + 56), (lx1 + 500, ly1_top + 56),
@@ -1558,7 +1629,7 @@ def render_plate_2_detail(spec: StationSpec) -> SvgCanvas:
     # PANEL C (RIGHT): AXIAL VIEW (FROM FORWARD POLE — HUB NTS)
     # =========================================================================
     cx, cy = rx1 + 364.0, ry1 + 372.0
-    r_sc = 1.00  # 223.55 m * 1.00 = 223.55 px radius (fits comfortably in 728 px wide panel)
+    r_sc = 0.965  # 232.0 m * 0.965 = 223.9 px outer radius (fits comfortably in 728 px wide panel)
     ro = spec.ring_radius * r_sc
     ri = (spec.ring_radius - spec.ring_radial_depth) * r_sc
     r_tr = spec.transfer_ring_radius * r_sc * 1.45  # enlarged for legible spoke ports
@@ -1627,11 +1698,11 @@ def render_plate_2_detail(spec: StationSpec) -> SvgCanvas:
     svg.rect(cx - ro + 3, cy - 18, ro - ri - 5, 36, fill=FILL_MID, stroke=INK, sw=1.15, rx=2)
     svg.text(cx - 0.5 * (ro + ri), cy + 3, "1 g", size=8.2, weight="bold", anchor="middle", family=FONT_NARROW)
 
-    x_cryo_1, x_cryo_2 = cx - 184.0, cx - 128.0
-    for xx in (cx - 172.0, cx - 155.0, cx - 138.0):
-        svg.circle(xx, cy - 22.0, 7.8, fill="#FFFFFF", stroke=INK, sw=0.95)
-        svg.circle(xx, cy - 22.0, 4.0, fill=FILL_LIGHT, stroke=INK_SOFT, sw=0.55)
-        svg.circle(xx, cy + 22.0, 7.8, fill=FILL_MID, stroke=INK, sw=0.95)
+    x_cryo_1, x_cryo_2 = cx - 177.0, cx - 125.0
+    for xx in (cx - 167.0, cx - 151.0, cx - 135.0):
+        svg.circle(xx, cy - 22.0, 7.6, fill="#FFFFFF", stroke=INK, sw=0.95)
+        svg.circle(xx, cy - 22.0, 3.8, fill=FILL_LIGHT, stroke=INK_SOFT, sw=0.55)
+        svg.circle(xx, cy + 22.0, 7.6, fill=FILL_MID, stroke=INK, sw=0.95)
     x_wh_1, x_wh_2 = cx - 118.0, cx - 71.0
     for xx in (cx - 110.0, cx - 94.0, cx - 78.0):
         svg.rect(xx - 7.0, cy - 28.5, 14.0, 16.5, fill=FILL_LIGHT, stroke=INK, sw=0.9, rx=2)

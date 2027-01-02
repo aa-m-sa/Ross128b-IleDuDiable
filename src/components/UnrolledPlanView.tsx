@@ -25,7 +25,7 @@ import {
 import type { WalkingConnection } from '../utils/connections';
 import type { SharedTrafficSim } from '../hooks/useSharedTrafficSim';
 import { useSvgPanZoom } from '../hooks/useSvgPanZoom';
-import { getTramPalette, prepareCanvasForSvg } from '../utils/canvasOverlay';
+import { getTramPalette, observeCanvasStageResize, prepareCanvasForSvg } from '../utils/canvasOverlay';
 
 export interface DragSelection {
   sectorStart: number;
@@ -511,7 +511,15 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
     };
 
     renderSimTickRef.current = renderTick;
-    return trafficSim.subscribe(renderTick);
+    const unsubSim = trafficSim.subscribe(renderTick);
+    const unsubResize = observeCanvasStageResize(
+      svgRef?.current ?? localSvgRef.current,
+      () => renderTick(trafficSim.simRef.current)
+    );
+    return () => {
+      unsubSim();
+      unsubResize();
+    };
   }, [trafficSim, svgRef]);
 
   // Immediately refresh canvas overlay on deck/layout/artery/zoom toggle
@@ -561,7 +569,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
   };
 
   const handleCellMouseDown = (e: React.MouseEvent, sector: number, lIdx: number) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.altKey) return;
     e.stopPropagation();
     if (readOnly) {
       setPinnedCell({ sector, lIdx });
@@ -843,7 +851,7 @@ const UnrolledPlanViewInner: React.FC<UnrolledPlanViewProps> = ({
                       opacity={isDimmedByFilter ? 0.16 : 1}
                       pointerEvents={toolMode === 'marker' || drag ? 'none' : undefined}
                       onMouseDown={(e) => {
-                        if (e.button !== 0 || toolMode !== 'block') return;
+                        if (e.button !== 0 || e.altKey || toolMode !== 'block') return;
                         const svgEl = e.currentTarget.ownerSVGElement;
                         const ctm = svgEl?.getScreenCTM();
                         if (svgEl && ctm) {
