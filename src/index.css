@@ -1057,6 +1057,23 @@ textarea {
   opacity: 0.56;
 }
 
+.svg-rim-marker.kind-external.is-interactive {
+  cursor: pointer;
+  transition: opacity 0.12s ease, fill 0.12s ease;
+}
+
+.svg-rim-marker.kind-external.is-interactive:hover {
+  opacity: 1;
+  fill: #f59e0b;
+}
+
+.svg-rim-marker.kind-external.is-selected {
+  opacity: 1;
+  fill: #f59e0b;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
 /* Inspector Panel */
 .inspector-panel {
   background: var(--bg-panel);
@@ -1785,4 +1802,167 @@ textarea {
 
 .isolated-list-box {
   margin-bottom: 6px;
+}
+
+/* Orbit 3D Floating External Structure Hover Tooltip */
+.orbit3d-hover-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  width: 244px;
+  pointer-events: none;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 158, 11, 0.52);
+  background: rgba(7, 11, 20, 0.9);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  color: #f8fafc;
+  will-change: transform;
+}
+
+.orbit3d-tooltip-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #cbd5e1;
+  margin-bottom: 3px;
+}
+
+.orbit3d-tooltip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.orbit3d-tooltip-cat {
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-weight: 600;
+}
+
+.orbit3d-tooltip-range {
+  margin-left: auto;
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.orbit3d-tooltip-title {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #ffffff;
+}
+
+.orbit3d-tooltip-tag {
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #cbd5e1;
+}
+
+.orbit3d-tooltip-hint {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 9.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #fbbf24;
+}
+
+/* Inspector External Structure Technical Dossier */
+.external-dossier {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.external-dossier-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+
+.external-dossier-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.external-dossier-title-row .type-swatch {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.external-dossier-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-panel);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.external-dossier-close:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
+.external-dossier-tagline {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--accent);
+}
+
+.external-specs-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+
+.external-spec-cell {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+}
+
+.external-spec-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.external-spec-val {
+  margin-top: 1px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink);
+}
+
+.external-dossier-foot {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
 }

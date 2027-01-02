@@ -31,6 +31,7 @@ import { computeConnectivityAudit, planWalkingConnections } from './utils/connec
 import { computeStationMetrics } from './utils/stationMetrics';
 import type { SharedCameraView } from './utils/cameraSync';
 import { preloadOrbitTextures } from './utils/orbit3dStation';
+import { EXTERNAL_STRUCTURE_BY_ID } from './data/externalStructures';
 
 type WorkspaceTab = 'hybrid' | 'ortho3d' | 'orbit3d' | 'table';
 
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
   const [showTelemetry, setShowTelemetry] = useState<boolean>(false);
 
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+  const [selectedExternalId, setSelectedExternalId] = useState<string | null>(null);
   const prevSelectedForFrameRef = useRef<string | null>(null);
   const [pinnedSector, setPinnedSector] = useState<number>(1);
   const [hoveredSector, setHoveredSector] = useState<number | null>(null);
@@ -117,6 +119,11 @@ export const App: React.FC = () => {
     [store.locations, selectedLocationId]
   );
 
+  const selectedExternal = useMemo(
+    () => (selectedExternalId ? EXTERNAL_STRUCTURE_BY_ID.get(selectedExternalId) ?? null : null),
+    [selectedExternalId]
+  );
+
   const warnings = useMemo(() => detectOverlaps(store.locations), [store.locations]);
   const walkingConnections = useMemo(
     () => planWalkingConnections(store.locations, connectionRules),
@@ -154,6 +161,7 @@ export const App: React.FC = () => {
         layer: 'structure',
         notes: '',
       });
+      setSelectedExternalId(null);
       setSelectedLocationId(created.id);
       setPinnedSector(sel.sectorStart);
     },
@@ -176,6 +184,7 @@ export const App: React.FC = () => {
       layer: 'structure',
       notes: '',
     });
+    setSelectedExternalId(null);
     setSelectedLocationId(created.id);
   }, [activeDeck, pinnedSector, store.addLocation]);
 
@@ -196,6 +205,7 @@ export const App: React.FC = () => {
         layer: 'marker',
         notes: '',
       });
+      setSelectedExternalId(null);
       setSelectedLocationId(created.id);
       setPinnedSector(sector);
     },
@@ -230,11 +240,18 @@ export const App: React.FC = () => {
   );
 
   const handleToggleSelectLocation = useCallback((id: string | null) => {
+    if (id !== null) setSelectedExternalId(null);
     setSelectedLocationId((cur) => (id !== null && cur === id ? null : id));
+  }, []);
+
+  const handleSelectExternal = useCallback((id: string | null) => {
+    if (id !== null) setSelectedLocationId(null);
+    setSelectedExternalId((cur) => (id !== null && cur === id ? null : id));
   }, []);
 
   const handleInspectorSelect = useCallback(
     (id: string) => {
+      setSelectedExternalId(null);
       setSelectedLocationId((cur) => {
         if (cur === id) return null;
         return id;
@@ -687,12 +704,14 @@ export const App: React.FC = () => {
                     trafficSim={trafficSim}
                     pinnedSector={pinnedSector}
                     selectedLocationId={selectedLocationId}
+                    selectedExternalId={selectedExternalId}
                     typeFilter={typeFilter}
                     theme={theme}
                     sharedCameraRef={sharedCameraRef}
                     rotationFrame={rotationFrame}
                     onChangeRotationFrame={setRotationFrame}
                     onSelectLocation={handleToggleSelectLocation}
+                    onSelectExternal={handleSelectExternal}
                     onPinSector={setPinnedSector}
                   />
                 </section>
@@ -758,12 +777,14 @@ export const App: React.FC = () => {
                   trafficSim={trafficSim}
                   pinnedSector={pinnedSector}
                   selectedLocationId={selectedLocationId}
+                  selectedExternalId={selectedExternalId}
                   typeFilter={typeFilter}
                   theme={theme}
                   sharedCameraRef={sharedCameraRef}
                   rotationFrame={rotationFrame}
                   onChangeRotationFrame={setRotationFrame}
                   onSelectLocation={handleToggleSelectLocation}
+                  onSelectExternal={handleSelectExternal}
                   onPinSector={setPinnedSector}
                 />
               </section>
@@ -788,15 +809,17 @@ export const App: React.FC = () => {
           {tab === 'orbit3d' && (
             <section className="card card-orbit-full">
               <div className="card-header">
-                <h3>Orbit 3D Exterior — Île du Diable over Ross 128 b (Rev. 4 Synthesis)</h3>
+                <h3>Orbit 3D Exterior — Île du Diable over Ross 128 b (Rev. 4.1 Synthesis)</h3>
                 <span className="mono-badge">
-                  Drag to orbit · Scroll to zoom · Right-drag to pan
+                  Hover or click external structures to inspect · Drag to orbit · Scroll to zoom
                 </span>
               </div>
               <Orbit3DView
                 locations={store.locations}
                 trafficSim={trafficSim}
                 selectedLocation={selectedLocation}
+                selectedExternalId={selectedExternalId}
+                onSelectExternal={handleSelectExternal}
                 sharedCameraRef={sharedCameraRef}
                 frameMode={rotationFrame}
                 onChangeFrameMode={setRotationFrame}
@@ -809,7 +832,10 @@ export const App: React.FC = () => {
               <LocationsTable
                 locations={store.locations}
                 selectedLocationId={selectedLocationId}
-                onSelectLocation={setSelectedLocationId}
+                onSelectLocation={(id) => {
+                  if (id !== null) setSelectedExternalId(null);
+                  setSelectedLocationId(id);
+                }}
                 onJumpToLocation={handleTableJump}
               />
             </section>
@@ -819,6 +845,8 @@ export const App: React.FC = () => {
         {inspectorOpen && (
           <InspectorPanel
             location={selectedLocation}
+            externalStructure={selectedExternal}
+            onClearExternal={() => setSelectedExternalId(null)}
             locations={store.locations}
             warnings={warnings}
             connectivityAudit={connectivityAudit}

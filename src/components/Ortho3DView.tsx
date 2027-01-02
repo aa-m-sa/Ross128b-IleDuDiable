@@ -44,6 +44,7 @@ import {
   buildSpokeDIndustrialWireframe,
   type ExternalStationMarker,
 } from '../utils/ortho3dExternalStation';
+import { EXTERNAL_STRUCTURE_BY_ID } from '../data/externalStructures';
 
 interface Ortho3DViewProps {
   locations: StationLocation[];
@@ -56,12 +57,14 @@ interface Ortho3DViewProps {
   trafficSim: SharedTrafficSim;
   pinnedSector: number;
   selectedLocationId: string | null;
+  selectedExternalId?: string | null;
   typeFilter?: LocationType | null;
   theme: 'blueprint' | 'dark';
   sharedCameraRef?: React.MutableRefObject<SharedCameraView | null>;
   rotationFrame?: RotationFrame3D;
   onChangeRotationFrame?: (frame: RotationFrame3D) => void;
   onSelectLocation: (id: string | null) => void;
+  onSelectExternal?: (id: string | null) => void;
   onPinSector: (sector: number) => void;
 }
 
@@ -252,12 +255,14 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
   trafficSim,
   pinnedSector,
   selectedLocationId,
+  selectedExternalId = null,
   typeFilter = null,
   theme,
   sharedCameraRef,
   rotationFrame: controlledRotationFrame,
   onChangeRotationFrame,
   onSelectLocation,
+  onSelectExternal,
   onPinSector,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -3672,20 +3677,35 @@ const Ortho3DViewInner: React.FC<Ortho3DViewProps> = ({
           className="ortho3d-overlay"
           aria-label="3D Orientation and Callout Labels"
         >
-          {/* Minimal 3D rim orientation markers (always shown, culled off-screen) */}
-          {rimMarkers.map((rm) => (
-            <text
-              key={rm.id}
-              data-rim-id={rm.id}
-              x={-999}
-              y={-999}
-              textAnchor="middle"
-              className={`svg-rim-marker kind-${rm.kind}`}
-              pointerEvents="none"
-            >
-              {rm.text}
-            </text>
-          ))}
+          {/* Minimal 3D rim orientation markers (external station labels are hoverable & clickable!) */}
+          {rimMarkers.map((rm) => {
+            const extSpec = rm.kind === 'external' ? EXTERNAL_STRUCTURE_BY_ID.get(rm.id) ?? null : null;
+            const isExtSelected = extSpec !== null && selectedExternalId === rm.id;
+            return (
+              <text
+                key={rm.id}
+                data-rim-id={rm.id}
+                x={-999}
+                y={-999}
+                textAnchor="middle"
+                className={`svg-rim-marker kind-${rm.kind}${extSpec ? ' is-interactive' : ''}${isExtSelected ? ' is-selected' : ''}`}
+                pointerEvents={extSpec ? 'auto' : 'none'}
+                onClick={
+                  extSpec
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSelectExternal?.(rm.id);
+                      }
+                    : undefined
+                }
+              >
+                {rm.text}
+                {extSpec && (
+                  <title>{`${extSpec.name} (${extSpec.axialRange})\n${extSpec.tagline}\nClick to inspect`}</title>
+                )}
+              </text>
+            );
+          })}
 
           {/* Viewport-culled, faded stick-and-balloon callouts (active sorted last for top z-order) */}
           {labelMode === 'balloons' &&

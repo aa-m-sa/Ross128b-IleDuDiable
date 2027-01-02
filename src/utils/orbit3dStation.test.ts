@@ -16,6 +16,11 @@ import {
 } from './orbit3dStation';
 import { FALLBACK_CSV, parseLocationsCsv } from './csv';
 import type { StationLocation } from '../types/station';
+import { EXTERNAL_STRUCTURES, EXTERNAL_STRUCTURE_BY_ID } from '../data/externalStructures';
+import {
+  buildExternalStationWireframe,
+  buildSpokeDIndustrialWireframe,
+} from './ortho3dExternalStation';
 
 function countSkylightPlanes(group: THREE.Group): number {
   let count = 0;
@@ -35,6 +40,9 @@ describe('buildOrbitStationRig & Orbit 3D geometry invariants', () => {
     expect(rig.root.children).toContain(rig.rotatingRing);
     expect(rig.root.children).toContain(rig.despunCore);
     expect(rig.root.children).toContain(rig.trrjMast);
+    expect(rig.root.children).toContain(rig.inertialBackdrop);
+    expect(rig.inertialBackdrop.children).toContain(rig.planetMesh);
+    expect(rig.inertialBackdrop.children).toContain(rig.sunGlow);
     expect(rig.tramLightPool).toHaveLength(10);
     expect(rig.shuttles).toHaveLength(2);
     expect(rig.strobes.length).toBeGreaterThan(8);
@@ -161,5 +169,46 @@ describe('buildOrbitStationRig & Orbit 3D geometry invariants', () => {
 
     // Only d4Atrium (spanning 2 sectors) should add 2 skylight panes
     expect(popPlanes - emptyPlanes).toBe(2);
+    emptyRig.dispose();
+    populatedRig.dispose();
+  });
+
+  it('registers picking proxies for every external structure and aligns with Ortho 3D external markers', () => {
+    const rig = buildOrbitStationRig([], './textures/station');
+    const validParents = new Set<THREE.Object3D>([rig.despunCore, rig.trrjMast, rig.rotatingRing]);
+
+    // Ring hull occluder must be included so rays hitting the opaque ring do not pick behind it
+    const occluders = rig.externalPickTargets.filter((t) => t.userData?.isOccluder === true);
+    expect(occluders.length).toBeGreaterThanOrEqual(1);
+
+    // Every cataloged external structure has a valid entry + at least one pick target mesh
+    for (const spec of EXTERNAL_STRUCTURES) {
+      const entry = rig.externalPickMap.get(spec.id);
+      expect(entry, `Missing externalPickMap entry for ${spec.id}`).toBeDefined();
+      expect(validParents.has(entry!.parent)).toBe(true);
+      expect(entry!.size.x).toBeGreaterThan(0);
+      expect(entry!.size.y).toBeGreaterThan(0);
+      expect(entry!.size.z).toBeGreaterThan(0);
+      expect(Number.isFinite(entry!.anchor.x)).toBe(true);
+      expect(Number.isFinite(entry!.anchor.y)).toBe(true);
+      expect(Number.isFinite(entry!.anchor.z)).toBe(true);
+
+      const matchingTargets = rig.externalPickTargets.filter(
+        (t) => t.userData?.externalId === spec.id
+      );
+      expect(matchingTargets.length, `Missing raycast proxy mesh for ${spec.id}`).toBeGreaterThanOrEqual(1);
+    }
+
+    // Every Ortho 3D external station marker ID resolves cleanly in EXTERNAL_STRUCTURE_BY_ID
+    const extWf = buildExternalStationWireframe(true);
+    const spokeDWf = buildSpokeDIndustrialWireframe(true, 10, 1.5);
+    for (const m of [...extWf.markers, ...spokeDWf.markers]) {
+      expect(
+        EXTERNAL_STRUCTURE_BY_ID.has(m.id),
+        `Ortho 3D external marker "${m.id}" missing from EXTERNAL_STRUCTURE_BY_ID`
+      ).toBe(true);
+    }
+
+    rig.dispose();
   });
 });

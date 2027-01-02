@@ -30,11 +30,14 @@ import {
   sharedViewToOrbit,
   type SharedCameraView,
 } from '../utils/cameraSync';
+import { EXTERNAL_STRUCTURE_BY_ID } from '../data/externalStructures';
 
 interface Orbit3DViewProps {
   locations: StationLocation[];
   trafficSim: SharedTrafficSim;
   selectedLocation?: StationLocation | null;
+  selectedExternalId?: string | null;
+  onSelectExternal?: (id: string | null) => void;
   sharedCameraRef?: React.MutableRefObject<SharedCameraView | null>;
   frameMode?: OrbitFrame;
   onChangeFrameMode?: (mode: OrbitFrame) => void;
@@ -122,11 +125,15 @@ type OrbitPreset = 'hero' | 'ring' | 'docking' | 'reactor' | 'top';
 type OrbitFrame = 'free' | 'ring';
 
 const OMEGA_2RPM = (2 * Math.PI * STATION_SPECS.rpm) / 60;
+const X_SPIN_AXIS = new THREE.Vector3(1, 0, 0);
+const BASE_PLANET_FILL_POS = new THREE.Vector3(-25, -180, 18);
 
 export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
   locations,
   trafficSim,
   selectedLocation = null,
+  selectedExternalId = null,
+  onSelectExternal,
   sharedCameraRef,
   frameMode: controlledFrameMode,
   onChangeFrameMode,
@@ -137,7 +144,17 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
   const overlayDotRef = useRef<SVGCircleElement | null>(null);
   const overlayPillRef = useRef<SVGGElement | null>(null);
   const selectionGroupRef = useRef<THREE.Group | null>(null);
+  const externalSelGroupRef = useRef<THREE.Group | null>(null);
   const selectionAnchorLocalRef = useRef<THREE.Vector3 | null>(null);
+  const selectionAnchorParentRef = useRef<THREE.Object3D | null>(null);
+  const tooltipElRef = useRef<HTMLDivElement | null>(null);
+  const tooltipPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [hoveredExternalId, setHoveredExternalId] = useState<string | null>(null);
+  const hoveredExternalIdRef = useRef<string | null>(null);
+  const selectedExternalIdRef = useRef<string | null>(selectedExternalId);
+  selectedExternalIdRef.current = selectedExternalId;
+  const onSelectExternalRef = useRef<((id: string | null) => void) | undefined>(onSelectExternal);
+  onSelectExternalRef.current = onSelectExternal;
   const [localFrameMode, setLocalFrameMode] = useState<OrbitFrame>('free');
   const frameMode = controlledFrameMode ?? localFrameMode;
   const setFrameMode = onChangeFrameMode ?? setLocalFrameMode;
@@ -167,20 +184,38 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
   const controlsRef = useRef<OrbitControls | null>(null);
   const rigRef = useRef<OrbitStationRig | null>(null);
   const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const planetFillRef = useRef<THREE.DirectionalLight | null>(null);
+  const baseSunDirRef = useRef<THREE.Vector3>(new THREE.Vector3(0.76, 0.44, -0.48).normalize());
+  const tmpWorldSunRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const tmpWorldFillRef = useRef<THREE.Vector3>(new THREE.Vector3());
   const needsRenderRef = useRef<boolean>(true);
+
+  const syncInertialLighting = (extAngle: number) => {
+    const worldSun = tmpWorldSunRef.current
+      .copy(baseSunDirRef.current)
+      .applyAxisAngle(X_SPIN_AXIS, extAngle);
+    if (sunLightRef.current) {
+      sunLightRef.current.position.copy(worldSun).multiplyScalar(210);
+    }
+    if (planetFillRef.current) {
+      planetFillRef.current.position
+        .copy(tmpWorldFillRef.current.copy(BASE_PLANET_FILL_POS).applyAxisAngle(X_SPIN_AXIS, extAngle));
+    }
+    if (rigRef.current) {
+      rigRef.current.atmoUniforms.uSunDir.value.copy(worldSun);
+      rigRef.current.hazeUniforms.uSunDir.value.copy(worldSun);
+    }
+  };
 
   const applySunAngle = (deg: number) => {
     const rad = (deg * Math.PI) / 180;
     // Sweep sun around Ross 128 b's equatorial plane (90° off spin axis visually tuned for Hero view)
-    const dir = new THREE.Vector3(Math.cos(rad) * 0.85, 0.44, Math.sin(rad) * 0.85).normalize();
-    if (sunLightRef.current) {
-      sunLightRef.current.position.copy(dir).multiplyScalar(210);
-    }
+    baseSunDirRef.current.set(Math.cos(rad) * 0.85, 0.44, Math.sin(rad) * 0.85).normalize();
     if (rigRef.current) {
-      rigRef.current.atmoUniforms.uSunDir.value.copy(dir);
-      rigRef.current.hazeUniforms.uSunDir.value.copy(dir);
-      rigRef.current.sunGlow.position.copy(dir).multiplyScalar(420);
+      // Sun halo lives inside inertialBackdrop, so it rotates automatically with inertialBackdrop.rotation.x
+      rigRef.current.sunGlow.position.copy(baseSunDirRef.current).multiplyScalar(420);
     }
+    syncInertialLighting(rigRef.current?.inertialBackdrop.rotation.x ?? 0);
     needsRenderRef.current = true;
   };
 
@@ -239,8 +274,9 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
 
     // 2) Crisp cool ice-blue Ross 128 b planetshine bounce illuminating the ring's lower inner faces
     const planetFill = new THREE.DirectionalLight(0x549ef8, 0.76);
-    planetFill.position.set(-25, -180, 18);
+    planetFill.position.copy(BASE_PLANET_FILL_POS);
     scene.add(planetFill);
+    planetFillRef.current = planetFill;
 
     // 3) Minimal cool deep-space ambient so shadowed faces retain crisp metallic detail
     const hemi = new THREE.HemisphereLight(0x82a8dc, 0x0a101d, 0.18);
@@ -282,6 +318,7 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
       rig.rotatingRing.rotation.x = restored.ringSpinAngle;
       rig.despunCore.rotation.x = restored.extSpinAngle;
       rig.trrjMast.rotation.x = restored.extSpinAngle;
+      rig.inertialBackdrop.rotation.x = restored.extSpinAngle;
     }
     scene.add(rig.root);
     rigRef.current = rig;
@@ -304,6 +341,103 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
       needsRenderRef.current = true;
     });
     resizeObserver.observe(container);
+
+    // Lightweight pointer hover tooltip & click selection for major external station structures
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownPos: { x: number; y: number } | null = null;
+    let isDragging = false;
+
+    const pickExternalAtClient = (clientX: number, clientY: number): string | null => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      pointerNdc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      rig.root.updateMatrixWorld(true);
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(rig.externalPickTargets, false);
+      if (hits.length === 0) return null;
+      const first = hits[0].object;
+      if (first.userData?.isOccluder) return null;
+      return typeof first.userData?.externalId === 'string' ? first.userData.externalId : null;
+    };
+
+    const setHoverId = (id: string | null) => {
+      if (hoveredExternalIdRef.current !== id) {
+        hoveredExternalIdRef.current = id;
+        setHoveredExternalId(id);
+        renderer.domElement.style.cursor = id ? 'pointer' : '';
+      }
+    };
+
+    const updateTooltipPosition = (clientX: number, clientY: number) => {
+      const rect = container.getBoundingClientRect();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      const tipW = 248;
+      const tipH = 92;
+      const tx = lx + 16 + tipW > rect.width ? Math.max(8, lx - tipW - 12) : lx + 16;
+      const ty = ly + 14 + tipH > rect.height ? Math.max(8, ly - tipH - 10) : ly + 14;
+      tooltipPosRef.current = { x: tx, y: ty };
+      if (tooltipElRef.current) {
+        tooltipElRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+      isDragging = false;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (pointerDownPos) {
+        if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) {
+          isDragging = true;
+          setHoverId(null);
+        }
+        return;
+      }
+      if (e.buttons !== 0) {
+        setHoverId(null);
+        return;
+      }
+      const hitId = pickExternalAtClient(e.clientX, e.clientY);
+      if (hitId) {
+        updateTooltipPosition(e.clientX, e.clientY);
+      }
+      setHoverId(hitId);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button !== 0 || !pointerDownPos) return;
+      const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      pointerDownPos = null;
+      const wasDrag = isDragging || moved > 5;
+      isDragging = false;
+      if (wasDrag) return;
+
+      const hitId = pickExternalAtClient(e.clientX, e.clientY);
+      if (hitId) {
+        onSelectExternalRef.current?.(hitId);
+      } else if (selectedExternalIdRef.current !== null) {
+        onSelectExternalRef.current?.(null);
+      }
+    };
+
+    const onPointerLeave = () => {
+      pointerDownPos = null;
+      isDragging = false;
+      setHoverId(null);
+    };
+
+    const domEl = renderer.domElement;
+    domEl.addEventListener('pointerdown', onPointerDown);
+    domEl.addEventListener('pointermove', onPointerMove);
+    domEl.addEventListener('pointerup', onPointerUp);
+    domEl.addEventListener('pointerleave', onPointerLeave);
 
     let rafId = 0;
     let lastMs = performance.now();
@@ -401,6 +535,8 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
         } else {
           rig.despunCore.rotation.x += dTheta;
           rig.trrjMast.rotation.x += dTheta;
+          rig.inertialBackdrop.rotation.x += dTheta;
+          syncInertialLighting(rig.inertialBackdrop.rotation.x);
         }
 
         if (previewTrrjRef.current) {
@@ -456,15 +592,16 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
 
       renderer.render(scene, camera);
 
-      // Update selection stick-and-balloon SVG overlay in lockstep with rotatingRing
+      // Update selection stick-and-balloon SVG overlay in lockstep with its parent assembly
       const og = overlayGroupRef.current;
       const anchorLocal = selectionAnchorLocalRef.current;
       if (og) {
         if (!anchorLocal) {
           if (og.style.display !== 'none') og.style.display = 'none';
         } else {
-          rig.rotatingRing.updateMatrixWorld(true);
-          tramPos.copy(anchorLocal).applyMatrix4(rig.rotatingRing.matrixWorld).project(camera);
+          const anchorParent = selectionAnchorParentRef.current ?? rig.rotatingRing;
+          anchorParent.updateMatrixWorld(true);
+          tramPos.copy(anchorLocal).applyMatrix4(anchorParent.matrixWorld).project(camera);
           const cw = container.clientWidth;
           const ch = container.clientHeight;
           const inFront = tramPos.z >= -1 && tramPos.z <= 1;
@@ -502,12 +639,23 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
       syncSharedCamera();
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      domEl.removeEventListener('pointerdown', onPointerDown);
+      domEl.removeEventListener('pointermove', onPointerMove);
+      domEl.removeEventListener('pointerup', onPointerUp);
+      domEl.removeEventListener('pointerleave', onPointerLeave);
+      domEl.style.cursor = '';
       controls.dispose();
       spaceEnv.dispose();
       if (selectionGroupRef.current) {
         disposeGroup(selectionGroupRef.current);
         selectionGroupRef.current = null;
       }
+      if (externalSelGroupRef.current) {
+        disposeGroup(externalSelGroupRef.current);
+        externalSelGroupRef.current.parent?.remove(externalSelGroupRef.current);
+        externalSelGroupRef.current = null;
+      }
+      selectionAnchorParentRef.current = null;
       rig.dispose();
       rigRef.current = null;
       renderer.dispose();
@@ -517,14 +665,20 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     };
   }, []);
 
-  // Rebuild dashed x-ray wireframe hint inside rotatingRing whenever selectedLocation changes
+  // Rebuild dashed x-ray wireframe hint inside rotatingRing or external parent whenever selection changes
   useEffect(() => {
     const selGroup = selectionGroupRef.current;
     if (!selGroup) return;
     disposeGroup(selGroup);
+    if (externalSelGroupRef.current) {
+      disposeGroup(externalSelGroupRef.current);
+      externalSelGroupRef.current.parent?.remove(externalSelGroupRef.current);
+      externalSelGroupRef.current = null;
+    }
     selectionAnchorLocalRef.current = null;
+    selectionAnchorParentRef.current = null;
 
-    if (!selectedLocation) {
+    if (!selectedLocation && !selectedExternalId) {
       needsRenderRef.current = true;
       return;
     }
@@ -532,15 +686,14 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     let frontDashedMat: THREE.LineDashedMaterial | null = null;
     let xrayDashedMat: THREE.LineDashedMaterial | null = null;
 
-    const addDashedLines = (pts: THREE.Vector3[]) => {
-      if (pts.length === 0) return;
+    const getSelectionMats = () => {
       if (!frontDashedMat) {
         frontDashedMat = new THREE.LineDashedMaterial({
           color: 0xfbbf24,
           transparent: true,
           opacity: 0.95,
-          dashSize: 0.45,
-          gapSize: 0.3,
+          dashSize: 0.55,
+          gapSize: 0.35,
           depthTest: true,
           depthWrite: false,
         });
@@ -550,23 +703,68 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
           color: 0xf59e0b,
           transparent: true,
           opacity: 0.36,
-          dashSize: 0.35,
-          gapSize: 0.45,
+          dashSize: 0.42,
+          gapSize: 0.48,
           depthTest: false,
           depthWrite: false,
         });
       }
+      return { frontDashedMat, xrayDashedMat };
+    };
+
+    const addDashedLines = (pts: THREE.Vector3[], targetGroup: THREE.Group = selGroup) => {
+      if (pts.length === 0) return;
+      const { frontDashedMat: frontMat, xrayDashedMat: xrayMat } = getSelectionMats();
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const front = new THREE.LineSegments(geo, frontDashedMat);
+      const front = new THREE.LineSegments(geo, frontMat);
       front.computeLineDistances();
       front.renderOrder = 11;
-      selGroup.add(front);
+      targetGroup.add(front);
 
-      const xray = new THREE.LineSegments(geo.clone(), xrayDashedMat);
+      const xray = new THREE.LineSegments(geo.clone(), xrayMat);
       xray.computeLineDistances();
       xray.renderOrder = 10;
-      selGroup.add(xray);
+      targetGroup.add(xray);
     };
+
+    if (!selectedLocation && selectedExternalId) {
+      const entry = rigRef.current?.externalPickMap.get(selectedExternalId);
+      if (entry) {
+        const extGroup = new THREE.Group();
+        extGroup.renderOrder = 10;
+        entry.parent.add(extGroup);
+        externalSelGroupRef.current = extGroup;
+
+        const { frontDashedMat: frontMat, xrayDashedMat: xrayMat } = getSelectionMats();
+        const boxGeo = new THREE.BoxGeometry(entry.size.x, entry.size.y, entry.size.z);
+        const edgeGeo = new THREE.EdgesGeometry(boxGeo);
+        boxGeo.dispose();
+
+        const front = new THREE.LineSegments(edgeGeo, frontMat);
+        front.position.copy(entry.center);
+        front.computeLineDistances();
+        front.renderOrder = 11;
+        extGroup.add(front);
+
+        const xray = new THREE.LineSegments(edgeGeo.clone(), xrayMat);
+        xray.position.copy(entry.center);
+        xray.computeLineDistances();
+        xray.renderOrder = 10;
+        extGroup.add(xray);
+
+        selectionAnchorParentRef.current = entry.parent;
+        selectionAnchorLocalRef.current = entry.anchor.clone();
+      }
+      needsRenderRef.current = true;
+      return;
+    }
+
+    if (!selectedLocation) {
+      needsRenderRef.current = true;
+      return;
+    }
+
+    selectionAnchorParentRef.current = rigRef.current?.rotatingRing ?? null;
 
     const isMarker = selectedLocation.layer === 'marker' || selectedLocation.type === 'marker';
     const laneW = ORBIT_RING_INTERIOR_WIDTH / 6;
@@ -661,7 +859,7 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
     }
 
     needsRenderRef.current = true;
-  }, [selectedLocation]);
+  }, [selectedLocation, selectedExternalId]);
 
   // Update sun direction & planet terminator live when Sun slider moves
   useEffect(() => {
@@ -819,10 +1017,50 @@ export const Orbit3DView: React.FC<Orbit3DViewProps> = ({
 
       <div className="orbit3d-stage">
         <div ref={mountRef} className="orbit3d-canvas" />
-        {selectedLocation && (() => {
-          const shortLbl = getShortLabel(selectedLocation, 18);
-          const coords = formatCoordSummary(selectedLocation);
-          const pillW = Math.max(76, Math.max(shortLbl.length, coords.length * 0.85) * 6.5 + 18);
+        {(() => {
+          const hoveredExternal = hoveredExternalId
+            ? EXTERNAL_STRUCTURE_BY_ID.get(hoveredExternalId) ?? null
+            : null;
+          if (!hoveredExternal) return null;
+          const isAlreadySelected = hoveredExternal.id === selectedExternalId;
+          return (
+            <div
+              ref={tooltipElRef}
+              className="orbit3d-hover-tooltip"
+              style={{
+                transform: `translate3d(${tooltipPosRef.current.x}px, ${tooltipPosRef.current.y}px, 0)`,
+              }}
+              role="tooltip"
+            >
+              <div className="orbit3d-tooltip-head">
+                <span
+                  className="orbit3d-tooltip-dot"
+                  style={{ background: hoveredExternal.color }}
+                />
+                <span className="orbit3d-tooltip-cat">{hoveredExternal.category}</span>
+                <span className="orbit3d-tooltip-range">{hoveredExternal.axialRange}</span>
+              </div>
+              <div className="orbit3d-tooltip-title">{hoveredExternal.name}</div>
+              <div className="orbit3d-tooltip-tag">{hoveredExternal.tagline}</div>
+              <div className="orbit3d-tooltip-hint">
+                {isAlreadySelected ? 'Selected · Click to deselect' : 'Click to inspect in Inspector'}
+              </div>
+            </div>
+          );
+        })()}
+        {(() => {
+          const selectedExternal =
+            !selectedLocation && selectedExternalId
+              ? EXTERNAL_STRUCTURE_BY_ID.get(selectedExternalId) ?? null
+              : null;
+          if (!selectedLocation && !selectedExternal) return null;
+          const shortLbl = selectedLocation
+            ? getShortLabel(selectedLocation, 18)
+            : selectedExternal!.shortName;
+          const coords = selectedLocation
+            ? formatCoordSummary(selectedLocation)
+            : selectedExternal!.axialRange;
+          const pillW = Math.max(82, Math.max(shortLbl.length, coords.length * 0.85) * 6.5 + 18);
           return (
             <svg className="orbit3d-overlay-svg" aria-hidden="true">
               <g

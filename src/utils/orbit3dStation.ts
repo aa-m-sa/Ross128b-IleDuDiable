@@ -2,11 +2,25 @@ import * as THREE from 'three';
 import { SECTORS_COUNT, type StationLocation } from '../types/station';
 import { expandLanes, expandSectors, isOpenSpace, laneIndex } from './geometry';
 
+export interface OrbitExternalHitEntry {
+  id: string;
+  parent: THREE.Group;
+  center: THREE.Vector3;
+  size: THREE.Vector3;
+  anchor: THREE.Vector3;
+}
+
 export interface OrbitStationRig {
   root: THREE.Group;
   rotatingRing: THREE.Group;
   despunCore: THREE.Group;
   trrjMast: THREE.Group;
+  /** Inertial sky backdrop (Ross 128 b planet, haze/atmosphere, starfield, solar halo) — counter-rotates with despun axis in Ring-locked mode! */
+  inertialBackdrop: THREE.Group;
+  /** Lightweight invisible proxy meshes for fast pointer raycasting (includes ring hull occluder) */
+  externalPickTargets: THREE.Object3D[];
+  /** Lookup of each pickable external station structure's parent group, local bounds, and callout anchor */
+  externalPickMap: Map<string, OrbitExternalHitEntry>;
   shuttles: Array<{ group: THREE.Group; plume: THREE.Sprite; phaseOffset: number }>;
   boomTug: { group: THREE.Group; plume: THREE.Sprite };
   tramLightPool: Array<{ mesh: THREE.Mesh; glow: THREE.Sprite }>;
@@ -632,7 +646,8 @@ export function buildOrbitStationRig(
   const rotatingRing = new THREE.Group();
   const despunCore = new THREE.Group();
   const trrjMast = new THREE.Group();
-  root.add(rotatingRing, despunCore, trrjMast);
+  const inertialBackdrop = new THREE.Group();
+  root.add(rotatingRing, despunCore, trrjMast, inertialBackdrop);
 
   // =========================================================================
   // INSTANCED STRUT COLLECTOR (batches 2,000+ trusses, pipes, cradles & cages into 3 draw calls!)
@@ -1548,6 +1563,154 @@ export function buildOrbitStationRig(
   trrjStruts.buildMesh(trrjMast);
 
   // =========================================================================
+  // 3B. INVISIBLE PICKING PROXIES FOR MAJOR EXTERNAL STRUCTURES (< 0.1 ms raycast)
+  // =========================================================================
+  const externalPickTargets: THREE.Object3D[] = [];
+  const externalPickMap = new Map<string, OrbitExternalHitEntry>();
+  {
+    const pickMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0,
+      })
+    );
+
+    const addBoxProxy = (
+      id: string,
+      parent: THREE.Group,
+      x0: number,
+      x1: number,
+      y0: number,
+      y1: number,
+      z0: number,
+      z1: number,
+      registerEntry = true,
+      anchor?: [number, number, number]
+    ) => {
+      const sx = x1 - x0;
+      const sy = y1 - y0;
+      const sz = z1 - z0;
+      const cx = (x0 + x1) * 0.5;
+      const cy = (y0 + y1) * 0.5;
+      const cz = (z0 + z1) * 0.5;
+      const mesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sx, sy, sz)), pickMat);
+      mesh.position.set(cx, cy, cz);
+      mesh.userData.externalId = id;
+      parent.add(mesh);
+      externalPickTargets.push(mesh);
+      if (registerEntry) {
+        externalPickMap.set(id, {
+          id,
+          parent,
+          center: new THREE.Vector3(cx, cy, cz),
+          size: new THREE.Vector3(sx, sy, sz),
+          anchor: anchor ? new THREE.Vector3(...anchor) : new THREE.Vector3(cx, y1, cz),
+        });
+      }
+    };
+
+    const l3Tip1 = 66.5 * TAN_CONE - 0.7;
+    const l2Tip1 = 168.0 * TAN_CONE - 0.95;
+    const l1Tip1 = 182.5 * TAN_CONE - 1.0;
+
+    // Lightweight low-poly ring hull occluder so rays hitting the opaque Habitat Ring do not pick behind it
+    const occProfile = [
+      new THREE.Vector2(ORBIT_RING_R_IN, -ORBIT_RING_WIDTH / 2),
+      new THREE.Vector2(ORBIT_RING_R_OUT, -ORBIT_RING_WIDTH / 2),
+      new THREE.Vector2(ORBIT_RING_R_OUT, ORBIT_RING_WIDTH / 2),
+      new THREE.Vector2(ORBIT_RING_R_IN, ORBIT_RING_WIDTH / 2),
+      new THREE.Vector2(ORBIT_RING_R_IN, -ORBIT_RING_WIDTH / 2),
+    ];
+    const occGeo = trackGeo(new THREE.LatheGeometry(occProfile, 32)).rotateZ(-Math.PI / 2);
+    const ringOccluder = new THREE.Mesh(occGeo, pickMat);
+    ringOccluder.userData.isOccluder = true;
+    rotatingRing.add(ringOccluder);
+    externalPickTargets.push(ringOccluder);
+
+    // Despun Core proxies
+    addBoxProxy('ext-reactor', despunCore, -100.2, -95.2, -3.7, 3.7, -3.7, 3.7);
+    addBoxProxy('ext-shield', despunCore, -95.2, -90.4, -4.9, 4.9, -4.9, 4.9, true, [-93.8, 4.9, 0]);
+    addBoxProxy('ext-boom', despunCore, -90.4, -30.0, -1.75, 1.75, -1.75, 1.75, true, [-60.2, 1.85, 0]);
+
+    // Loop 3 uses split upper/lower fin proxies so the central HVDC Boom remains cleanly pickable in between
+    addBoxProxy('ext-loop3', despunCore, -75.5, -33.5, 1.85, l3Tip1 + 0.3, -0.9, 0.9, false);
+    addBoxProxy('ext-loop3', despunCore, -75.5, -33.5, -(l3Tip1 + 0.3), -1.85, -0.9, 0.9, false);
+    externalPickMap.set('ext-loop3', {
+      id: 'ext-loop3',
+      parent: despunCore,
+      center: new THREE.Vector3(-54.5, 0, 0),
+      size: new THREE.Vector3(42.4, (l3Tip1 + 0.35) * 2, 2.0),
+      anchor: new THREE.Vector3(-54.5, l3Tip1 * 0.65, 0),
+    });
+
+    addBoxProxy('ext-indbay', despunCore, -30.0, -6.4, -9.2, 5.9, -4.1, 5.8, true, [-18.2, 5.9, 0.8]);
+    addBoxProxy('ext-marshalling', despunCore, 6.4, 22.6, -2.1, 2.1, -2.1, 2.1, true, [14.5, 2.2, 0]);
+
+    // Inboard 0g Docking Hub uses central barrel + transverse ±Z pylon/liner proxies for tight hover silhouette
+    addBoxProxy('ext-dock', despunCore, 22.6, 38.8, -3.8, 5.5, -3.8, 3.8, false);
+    addBoxProxy('ext-dock', despunCore, 22.6, 38.8, -2.4, 2.4, -12.2, 12.2, false);
+    externalPickMap.set('ext-dock', {
+      id: 'ext-dock',
+      parent: despunCore,
+      center: new THREE.Vector3(30.7, 0.5, 0),
+      size: new THREE.Vector3(16.2, 9.8, 24.4),
+      anchor: new THREE.Vector3(30.7, 5.5, 0),
+    });
+
+    addBoxProxy('ext-trrj', despunCore, 38.8, 44.0, -4.0, 4.0, -4.0, 4.0, true, [41.4, 4.0, 0]);
+
+    // Rotating Ring assembly proxies (Central Hub, 30 m Transfer Ring, Spoke D Industrial Complex)
+    addBoxProxy('ext-hub', rotatingRing, -4.1, 4.3, -3.5, 3.5, -3.5, 3.5, true, [0.1, 3.5, 0]);
+
+    const trProxy = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(4.1, 4.1, 2.1, 16)).rotateZ(Math.PI / 2),
+      pickMat
+    );
+    trProxy.position.set(5.35, 0, 0);
+    trProxy.userData.externalId = 'ext-transfer';
+    rotatingRing.add(trProxy);
+    externalPickTargets.push(trProxy);
+    externalPickMap.set('ext-transfer', {
+      id: 'ext-transfer',
+      parent: rotatingRing,
+      center: new THREE.Vector3(5.35, 0, 0),
+      size: new THREE.Vector3(2.2, 8.2, 8.2),
+      anchor: new THREE.Vector3(5.35, 4.1, 0),
+    });
+
+    addBoxProxy('ext-spoke-d-ind', rotatingRing, -2.6, 2.6, -3.1, 3.1, -19.2, -3.8, true, [0, 3.1, -11.5]);
+
+    // TRRJ Tracking Single-Plane Radiator Mast proxies
+    addBoxProxy(
+      'ext-loop2',
+      trrjMast,
+      44.0,
+      68.2,
+      -(l2Tip1 + 0.4),
+      l2Tip1 + 0.4,
+      -1.1,
+      1.1,
+      true,
+      [56.1, 18.0, 0]
+    );
+    addBoxProxy(
+      'ext-loop1',
+      trrjMast,
+      69.6,
+      82.8,
+      -(l1Tip1 + 0.4),
+      l1Tip1 + 0.4,
+      -1.1,
+      1.1,
+      true,
+      [76.2, 20.0, 0]
+    );
+    addBoxProxy('ext-comms', trrjMast, 82.8, 87.6, -2.6, 2.6, -2.6, 2.6, true, [85.2, 2.7, 0]);
+  }
+
+  // =========================================================================
   // 4. TWIN ANIMATED DELTA-WING ORBITAL TRANSFER SHUTTLES + BOOM ORBITAL TUG
   // =========================================================================
   const plumeTex = createSoftGlowTexture('rgba(225, 245, 255, 0.92)', 'rgba(145, 205, 255, 0.28)');
@@ -1643,7 +1806,7 @@ export function buildOrbitStationRig(
   const planetMesh = new THREE.Mesh(planetGeo, planetMat);
   planetMesh.position.copy(planetCenter);
   planetMesh.rotation.set(0.32, 0.65, -0.14);
-  root.add(planetMesh);
+  inertialBackdrop.add(planetMesh);
 
   const hazeUniforms = {
     uSunDir: { value: new THREE.Vector3(0.76, 0.44, -0.48).normalize() },
@@ -1682,7 +1845,7 @@ export function buildOrbitStationRig(
   );
   const hazeMesh = new THREE.Mesh(hazeGeo, hazeMat);
   hazeMesh.position.copy(planetCenter);
-  root.add(hazeMesh);
+  inertialBackdrop.add(hazeMesh);
 
   const atmoUniforms = {
     uSunDir: { value: new THREE.Vector3(0.76, 0.44, -0.48).normalize() },
@@ -1721,7 +1884,7 @@ export function buildOrbitStationRig(
   );
   const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
   atmoMesh.position.copy(planetCenter);
-  root.add(atmoMesh);
+  inertialBackdrop.add(atmoMesh);
 
   // Starfield with subtle tilted Galactic Dust Band
   {
@@ -1766,7 +1929,7 @@ export function buildOrbitStationRig(
         depthWrite: false,
       })
     );
-    root.add(new THREE.Points(starGeo, starMat));
+    inertialBackdrop.add(new THREE.Points(starGeo, starMat));
   }
 
   // Subtle warm M4V Ross 128 distant solar glare halo off upper-right (warmth stays in glare, not hull cast!)
@@ -1784,7 +1947,7 @@ export function buildOrbitStationRig(
   );
   sunGlow.position.set(290, 175, -180);
   sunGlow.scale.set(440, 440, 1);
-  root.add(sunGlow);
+  inertialBackdrop.add(sunGlow);
 
   const dispose = () => {
     for (const cancel of cancelWaiters) cancel();
@@ -1808,6 +1971,9 @@ export function buildOrbitStationRig(
     rotatingRing,
     despunCore,
     trrjMast,
+    inertialBackdrop,
+    externalPickTargets,
+    externalPickMap,
     shuttles,
     boomTug: { group: tugGrp, plume: tugPlume },
     tramLightPool,

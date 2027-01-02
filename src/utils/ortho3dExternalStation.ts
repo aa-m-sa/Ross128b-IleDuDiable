@@ -601,7 +601,7 @@ export function buildExternalStationWireframe(isDark: boolean): ExternalStationB
 
   const markers: ExternalStationMarker[] = [
     { id: 'ext-reactor', text: 'REACTOR · 1,333 MWth', localPos: new THREE.Vector3(0, -98.5, 5.4) },
-    { id: 'ext-shield', text: 'SHADOW SHIELD · 333 t', localPos: new THREE.Vector3(0, -96.0, -5.2) },
+    { id: 'ext-shield', text: 'SHADOW SHIELD · 355 t', localPos: new THREE.Vector3(0, -96.0, -5.2) },
     { id: 'ext-loop3', text: 'LOOP 3 · 350°C (71,300 m²)', localPos: new THREE.Vector3(0, -54.5, 13.5) },
     { id: 'ext-boom', text: '1,000 m HVDC BOOM', localPos: new THREE.Vector3(0, -82.0, -4.0) },
     { id: 'ext-indbay', text: 'ZERO-G D-T FUEL BAY & TANKER BERTHS', localPos: new THREE.Vector3(0, -19.5, -11.2) },

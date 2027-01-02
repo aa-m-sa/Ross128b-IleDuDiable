@@ -17,6 +17,7 @@ import {
   type Zone,
 } from '../types/station';
 import type { ConnectivityAudit } from '../utils/connections';
+import type { ExternalStructureSpec } from '../data/externalStructures';
 import {
   computeFloorAreaSqM,
   formatCoordSummary,
@@ -26,6 +27,8 @@ import {
 
 interface InspectorPanelProps {
   location: StationLocation | null;
+  externalStructure?: ExternalStructureSpec | null;
+  onClearExternal?: () => void;
   locations: StationLocation[];
   warnings: OverlapWarning[];
   connectivityAudit: ConnectivityAudit;
@@ -39,6 +42,8 @@ interface InspectorPanelProps {
 
 const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
   location,
+  externalStructure = null,
+  onClearExternal,
   locations,
   warnings,
   connectivityAudit,
@@ -104,7 +109,66 @@ const InspectorPanelInner: React.FC<InspectorPanelProps> = ({
         )}
       </div>
 
-      {!location ? (
+      {!location && externalStructure ? (
+        <div className="external-dossier">
+          <div className="external-dossier-head">
+            <div className="external-dossier-title-row">
+              <span
+                className="type-swatch"
+                style={{
+                  background: externalStructure.color,
+                  borderColor: externalStructure.color,
+                }}
+              />
+              <div>
+                <h3 className="lore-title">{externalStructure.name}</h3>
+                <div className="summary-coords">{externalStructure.axialRange}</div>
+              </div>
+            </div>
+            {onClearExternal && (
+              <button
+                type="button"
+                className="external-dossier-close"
+                onClick={onClearExternal}
+                title="Clear external structure selection"
+                aria-label="Clear selection"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+
+          <div className="lore-badges">
+            <span
+              className="lore-badge"
+              style={{
+                borderColor: externalStructure.color,
+              }}
+            >
+              {externalStructure.category}
+            </span>
+            <span className="lore-badge mono">{externalStructure.rotationState}</span>
+            <span className="lore-badge mono">{externalStructure.gravity}</span>
+          </div>
+
+          <p className="external-dossier-tagline">{externalStructure.tagline}</p>
+          <p className="lore-notes">{externalStructure.description}</p>
+
+          <div className="external-specs-grid">
+            {externalStructure.specs.map((sp) => (
+              <div key={sp.label} className="external-spec-cell">
+                <div className="external-spec-label">{sp.label}</div>
+                <div className="external-spec-val">{sp.value}</div>
+              </div>
+            ))}
+          </div>
+
+          <p className="hint-text external-dossier-foot">
+            External Rev. 4.1 station architecture (read-only). Click any ring block, artery, or
+            another external structure on the 3D views to switch selection.
+          </p>
+        </div>
+      ) : !location ? (
         <div className="inspector-empty">
           <button
             type="button"
